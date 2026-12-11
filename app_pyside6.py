@@ -1,0 +1,501 @@
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+import threading
+from datetime import datetime
+from pathlib import Path
+
+import psycopg2
+from PySide6.QtCore import QThread, Signal, Qt
+from PySide6.QtWidgets import (
+    QApplication, QCheckBox, QComboBox, QDialog, QFileDialog, QFormLayout,
+    QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QMainWindow,
+    QMessageBox, QPushButton, QProgressBar, QPlainTextEdit, QVBoxLayout,
+    QWidget
+)
+
+APP_NAME = "1C Backup Studio"
+APP_VERSION = "3.0.0"
+BASE_DIR = Path(sys.executable).resolve().parent if getattr(sys, "frozen", False) else Path(__file__).resolve().parent
+CONFIG_FILE = BASE_DIR / "config.json"
+LOG_FILE = BASE_DIR / "backup.log"
+DEFAULT_CONFIG = {
+    "servers": [], "last_server": "", "last_port": "5432",
+    "last_db_user": "", "last_1c_user": "", "last_backup_dir": ""
+}
+
+
+def load_config() -> dict:
+    try:
+        data = json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
+        if isinstance(data, dict):
+            return {**DEFAULT_CONFIG, **data}
+    except (OSError, json.JSONDecodeError):
+        pass
+    return DEFAULT_CONFIG.copy()
+
+
+config = load_config()
+
+
+def save_config() -> None:
+    temp = CONFIG_FILE.with_suffix(".tmp")
+    temp.write_text(json.dumps(config, indent=2, ensure_ascii=False), encoding="utf-8")
+    temp.replace(CONFIG_FILE)
+
+
+def find_ibcmd() -> str | None:
+    roots = (
+        Path(os.environ.get("PROGRAMFILES", r"C:\Program Files")) / "1cv8",
+        Path(os.environ.get("PROGRAMFILES(X86)", r"C:\Program Files (x86)")) / "1cv8",
+    )
+    candidates = [p / "bin" / "ibcmd.exe" for root in roots if root.is_dir()
+                  for p in root.iterdir() if (p / "bin" / "ibcmd.exe").is_file()]
+    if not candidates:
+        return None
+    return str(sorted(candidates, key=lambda p: p.parent.parent.name, reverse=True)[0])
+
+
+def log(message: str) -> None:
+    with LOG_FILE.open("a", encoding="utf-8") as stream:
+        stream.write(f"[{datetime.now():%Y-%m-%d %H:%M:%S}] {message.rstrip()}\n")
+
+
+class DatabaseWorker(QThread):
+    completed = Signal(list)
+    failed = Signal(str)
+
+    def __init__(self, params: dict):
+        super().__init__()
+        self.params = params
+
+    def run(self):
+        try:
+            with psycopg2.connect(**self.params) as conn:
+                with conn.cursor() as cur:
+                    cur.execute(
+                        "SELECT datname FROM pg_database "
+                        "WHERE datistemplate = false ORDER BY datname"
+                    )
+                    self.completed.emit([row[0] for row in cur.fetchall()])
+        except Exception as exc:
+            self.failed.emit(str(exc))
+
+
+class BackupWorker(QThread):
+    succeeded = Signal(str)
+    failed = Signal(str)
+    cancelled = Signal()
+
+    def __init__(self, args: list[str], output_file: str):
+        super().__init__()
+        self.args = args
+        self.output_file = output_file
+        self.process: subprocess.Popen | None = None
+        self.cancel_requested = threading.Event()
+
+    def cancel(self):
+        self.cancel_requested.set()
+        process = self.process
+        if process and process.poll() is None:
+            try:
+                process.terminate()
+            except OSError:
+                pass
+
+    def run(self):
+        try:
+            flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+            self.process = subprocess.Popen(
+                self.args, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                creationflags=flags
+            )
+            stdout, stderr = self.process.communicate()
+            encoding = "cp866" if os.name == "nt" else "utf-8"
+            out = stdout.decode(encoding, errors="replace")
+            err = stderr.decode(encoding, errors="replace")
+            # Never log args: they contain database and 1C credentials.
+            log(f"Backup target: {self.output_file}")
+            log(f"Exit code: {self.process.returncode}")
+            if out.strip():
+                log("STDOUT:\n" + out)
+            if err.strip():
+                log("STDERR:\n" + err)
+            if self.cancel_requested.is_set():
+                self.cancelled.emit()
+            elif self.process.returncode == 0 and Path(self.output_file).is_file():
+                self.succeeded.emit(self.output_file)
+            elif self.process.returncode == 0:
+                self.failed.emit("ibcmd завершился без ошибки, но файл .dt не найден.\n" + out + "\n" + err)
+            else:
+                self.failed.emit(f"Код завершения: {self.process.returncode}\n\n{out}\n{err}")
+        except Exception as exc:
+            self.failed.emit(str(exc))
+        finally:
+            self.process = None
+
+
+class DetailsDialog(QDialog):
+    def __init__(self, title: str, content: str, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle(title)
+        self.resize(760, 440)
+        layout = QVBoxLayout(self)
+        view = QPlainTextEdit()
+        view.setReadOnly(True)
+        view.setPlainText(content)
+        layout.addWidget(view)
+        close = QPushButton("Закрыть")
+        close.clicked.connect(self.accept)
+        layout.addWidget(close, alignment=Qt.AlignmentFlag.AlignRight)
+
+
+class BackupStudio(QMainWindow):
+    def __init__(self):
+        super().__init__()
+        self.setWindowTitle(f"{APP_NAME} · PostgreSQL")
+        self.resize(1000, 800)
+        self.setMinimumSize(850, 680)
+        self.servers = list(config.get("servers", []))
+        self.db_worker: DatabaseWorker | None = None
+        self.backup_worker: BackupWorker | None = None
+        self._build_ui()
+        self._load_settings()
+
+    def _build_ui(self):
+        root = QWidget()
+        self.setCentralWidget(root)
+        outer = QVBoxLayout(root)
+        outer.setContentsMargins(30, 24, 30, 22)
+        outer.setSpacing(14)
+
+        header = QHBoxLayout()
+        titles = QVBoxLayout()
+        title = QLabel("1C BACKUP STUDIO")
+        title.setObjectName("appTitle")
+        subtitle = QLabel("Резервное копирование информационных баз · PostgreSQL")
+        subtitle.setObjectName("muted")
+        titles.addWidget(title)
+        titles.addWidget(subtitle)
+        header.addLayout(titles)
+        header.addStretch()
+        version = QLabel(f"v{APP_VERSION}")
+        version.setObjectName("muted")
+        header.addWidget(version)
+        outer.addLayout(header)
+
+        db_card = self._card("01  Подключение к PostgreSQL")
+        grid = QGridLayout(db_card)
+        self.server = QComboBox()
+        self.server.setEditable(True)
+        self.server.addItems(self.servers)
+        add = QPushButton("+")
+        remove = QPushButton("−")
+        add.setFixedWidth(42)
+        remove.setFixedWidth(42)
+        add.clicked.connect(self.add_server)
+        remove.clicked.connect(self.remove_server)
+        grid.addWidget(self._label("Сервер"), 0, 0)
+        grid.addWidget(self._label("Порт"), 0, 1)
+        grid.addWidget(self._label("Пользователь БД"), 0, 2)
+        grid.addWidget(self._label("Пароль БД"), 0, 3)
+        server_row = QHBoxLayout()
+        server_row.addWidget(self.server, 1)
+        server_row.addWidget(add)
+        server_row.addWidget(remove)
+        grid.addLayout(server_row, 1, 0)
+        self.port = QLineEdit("5432")
+        self.db_user = QLineEdit()
+        self.db_password = QLineEdit()
+        self.db_password.setEchoMode(QLineEdit.EchoMode.Password)
+        grid.addWidget(self.port, 1, 1)
+        grid.addWidget(self.db_user, 1, 2)
+        grid.addWidget(self.db_password, 1, 3)
+        grid.addWidget(self._label("База данных"), 2, 0)
+        self.database = QComboBox()
+        self.database.setEditable(True)
+        grid.addWidget(self.database, 3, 0, 1, 3)
+        self.load_button = QPushButton("↻  Найти базы")
+        self.load_button.clicked.connect(self.load_databases)
+        grid.addWidget(self.load_button, 3, 3)
+        outer.addWidget(db_card)
+
+        onec_card = self._card("02  Учётные данные 1С")
+        form = QFormLayout(onec_card)
+        self.onec_user = QLineEdit()
+        self.onec_password = QLineEdit()
+        self.onec_password.setEchoMode(QLineEdit.EchoMode.Password)
+        form.addRow("Пользователь 1С", self.onec_user)
+        form.addRow("Пароль 1С", self.onec_password)
+        self.show_passwords = QCheckBox("Показать пароли")
+        self.show_passwords.toggled.connect(self.toggle_passwords)
+        form.addRow("", self.show_passwords)
+        outer.addWidget(onec_card)
+
+        backup_card = self._card("03  Резервная копия")
+        backup_layout = QVBoxLayout(backup_card)
+        backup_layout.addWidget(self._label("Папка для сохранения"))
+        path_row = QHBoxLayout()
+        self.backup_dir = QLineEdit()
+        self.backup_dir.setPlaceholderText("Выберите каталог для файлов .dt")
+        browse = QPushButton("Обзор…")
+        browse.clicked.connect(self.choose_directory)
+        path_row.addWidget(self.backup_dir, 1)
+        path_row.addWidget(browse)
+        backup_layout.addLayout(path_row)
+        self.preview = QLabel("Имя файла будет сформировано автоматически")
+        self.preview.setObjectName("muted")
+        backup_layout.addWidget(self.preview)
+        buttons = QHBoxLayout()
+        self.start_button = QPushButton("▶  СОЗДАТЬ РЕЗЕРВНУЮ КОПИЮ")
+        self.start_button.setObjectName("primary")
+        self.start_button.clicked.connect(self.start_backup)
+        self.cancel_button = QPushButton("ОТМЕНИТЬ")
+        self.cancel_button.setObjectName("danger")
+        self.cancel_button.setEnabled(False)
+        self.cancel_button.clicked.connect(self.cancel_backup)
+        buttons.addWidget(self.start_button, 1)
+        buttons.addWidget(self.cancel_button)
+        backup_layout.addLayout(buttons)
+        self.progress = QProgressBar()
+        self.progress.setRange(0, 0)
+        self.progress.setVisible(False)
+        backup_layout.addWidget(self.progress)
+        self.status = QLabel("●  Готово к работе")
+        self.status.setObjectName("status")
+        backup_layout.addWidget(self.status)
+        outer.addWidget(backup_card)
+
+        footer = QHBoxLayout()
+        journal = QPushButton("Открыть журнал событий")
+        journal.clicked.connect(self.open_log)
+        footer.addWidget(journal)
+        footer.addStretch()
+        note = QLabel("Пароли не сохраняются в config.json и не записываются в журнал")
+        note.setObjectName("muted")
+        footer.addWidget(note)
+        outer.addLayout(footer)
+
+        self.setStyleSheet("""
+            QWidget { background: #0b1120; color: #e2e8f0; font-size: 13px; }
+            QMainWindow { background: #0b1120; }
+            QFrame#card { background: #111c30; border: 1px solid #263750; border-radius: 12px; }
+            QLabel#appTitle { font-size: 25px; font-weight: 700; color: #f8fafc; }
+            QLabel#muted { color: #94a3b8; }
+            QLabel#section { color: #f1f5f9; font-size: 16px; font-weight: 700; }
+            QLabel#status { background: #17243a; border-radius: 8px; padding: 10px; color: #cbd5e1; }
+            QLineEdit, QComboBox, QPlainTextEdit {
+                background: #0b1628; border: 1px solid #334155; border-radius: 7px;
+                padding: 9px; selection-background-color: #2563eb;
+            }
+            QLineEdit:focus, QComboBox:focus { border: 1px solid #3b82f6; }
+            QPushButton { background: #263750; border: 0; border-radius: 7px; padding: 10px 14px; }
+            QPushButton:hover { background: #334b6b; }
+            QPushButton:disabled { color: #64748b; background: #1e293b; }
+            QPushButton#primary { background: #2563eb; font-weight: 700; }
+            QPushButton#primary:hover { background: #1d4ed8; }
+            QPushButton#danger { background: #7f1d1d; }
+            QPushButton#danger:hover { background: #991b1b; }
+            QProgressBar { background: #1e293b; border: 0; border-radius: 3px; height: 7px; text-align: center; }
+            QProgressBar::chunk { background: #3b82f6; border-radius: 3px; }
+            QCheckBox { color: #94a3b8; spacing: 8px; }
+        """)
+
+    def _card(self, heading: str) -> QFrame:
+        frame = QFrame()
+        frame.setObjectName("card")
+        layout = QVBoxLayout(frame)
+        layout.setContentsMargins(18, 14, 18, 18)
+        label = QLabel(heading)
+        label.setObjectName("section")
+        layout.addWidget(label)
+        return frame
+
+    @staticmethod
+    def _label(text: str) -> QLabel:
+        label = QLabel(text)
+        label.setObjectName("muted")
+        return label
+
+    def _load_settings(self):
+        self.server.setCurrentText(config.get("last_server", ""))
+        self.port.setText(config.get("last_port", "5432"))
+        self.db_user.setText(config.get("last_db_user", ""))
+        self.onec_user.setText(config.get("last_1c_user", ""))
+        self.backup_dir.setText(config.get("last_backup_dir", ""))
+        self.update_preview()
+
+    def connection_params(self) -> dict:
+        host, port, user = self.server.currentText().strip(), self.port.text().strip(), self.db_user.text().strip()
+        if not host or not port or not user:
+            raise ValueError("Укажите сервер, порт и пользователя PostgreSQL.")
+        try:
+            port_num = int(port)
+            if not 1 <= port_num <= 65535:
+                raise ValueError
+        except ValueError:
+            raise ValueError("Порт должен быть числом от 1 до 65535.")
+        return {"host": host, "port": port_num, "user": user, "password": self.db_password.text(),
+                "dbname": "postgres", "connect_timeout": 7}
+
+    def add_server(self):
+        host = self.server.currentText().strip()
+        if not host:
+            QMessageBox.warning(self, "Сервер", "Введите имя или IP-адрес сервера.")
+            return
+        if host not in self.servers:
+            self.servers.append(host)
+            self.server.addItem(host)
+            config["servers"] = self.servers
+            save_config()
+
+    def remove_server(self):
+        host = self.server.currentText().strip()
+        if host in self.servers:
+            self.servers.remove(host)
+            self.server.removeItem(self.server.findText(host))
+            config["servers"] = self.servers
+            save_config()
+
+    def load_databases(self):
+        try:
+            params = self.connection_params()
+        except ValueError as exc:
+            QMessageBox.warning(self, "Проверьте подключение", str(exc))
+            return
+        self.load_button.setEnabled(False)
+        self.status.setText("◌  Подключение к PostgreSQL…")
+        self.db_worker = DatabaseWorker(params)
+        self.db_worker.completed.connect(self.databases_loaded)
+        self.db_worker.failed.connect(self.database_failed)
+        self.db_worker.finished.connect(lambda: self.load_button.setEnabled(True))
+        self.db_worker.start()
+
+    def databases_loaded(self, names: list):
+        current = self.database.currentText()
+        self.database.clear()
+        self.database.addItems(names)
+        if current and current in names:
+            self.database.setCurrentText(current)
+        self.status.setText(f"✓  Подключение успешно · найдено баз: {len(names)}")
+        self.update_preview()
+
+    def database_failed(self, error: str):
+        self.status.setText("!  Не удалось получить список баз.")
+        QMessageBox.critical(self, "Ошибка PostgreSQL", error)
+
+    def toggle_passwords(self, visible: bool):
+        mode = QLineEdit.EchoMode.Normal if visible else QLineEdit.EchoMode.Password
+        self.db_password.setEchoMode(mode)
+        self.onec_password.setEchoMode(mode)
+
+    def choose_directory(self):
+        folder = QFileDialog.getExistingDirectory(self, "Папка для резервной копии", self.backup_dir.text())
+        if folder:
+            self.backup_dir.setText(folder)
+            self.update_preview()
+
+    def update_preview(self):
+        name = self.database.currentText().strip() or "database"
+        self.preview.setText(f"Будет создан файл: {name}_{datetime.now():%Y%m%d_%H%M}.dt")
+
+    def save_non_secret_settings(self):
+        config.update({
+            "servers": self.servers, "last_server": self.server.currentText().strip(),
+            "last_port": self.port.text().strip(), "last_db_user": self.db_user.text().strip(),
+            "last_1c_user": self.onec_user.text().strip(), "last_backup_dir": self.backup_dir.text().strip()
+        })
+        save_config()
+
+    def start_backup(self):
+        if self.backup_worker and self.backup_worker.isRunning():
+            return
+        ibcmd = find_ibcmd()
+        database = self.database.currentText().strip()
+        folder = self.backup_dir.text().strip()
+        if not ibcmd:
+            QMessageBox.warning(self, "Невозможно начать", "Не найден ibcmd.exe. Проверьте установку платформы 1С.")
+            return
+        if not database:
+            QMessageBox.warning(self, "Невозможно начать", "Выберите базу данных.")
+            return
+        if not folder or not Path(folder).is_dir():
+            QMessageBox.warning(self, "Невозможно начать", "Выберите существующий каталог для резервной копии.")
+            return
+        if not self.onec_user.text().strip():
+            QMessageBox.warning(self, "Невозможно начать", "Укажите пользователя 1С.")
+            return
+        try:
+            params = self.connection_params()
+        except ValueError as exc:
+            QMessageBox.warning(self, "Проверьте подключение", str(exc))
+            return
+
+        self.save_non_secret_settings()
+        output = str(Path(folder) / f"{database}_{datetime.now():%Y%m%d_%H%M%S}.dt")
+        args = [ibcmd, "infobase", "dump", f'--db-server={params["host"]}', "--dbms=PostgreSQL",
+                f"--db-name={database}", f'--db-user={params["user"]}', f'--db-pwd={params["password"]}',
+                f"--user={self.onec_user.text().strip()}", f"--password={self.onec_password.text()}", output]
+        self.start_button.setEnabled(False)
+        self.cancel_button.setEnabled(True)
+        self.progress.setVisible(True)
+        self.status.setText("◌  Создаётся резервная копия…")
+        self.backup_worker = BackupWorker(args, output)
+        self.backup_worker.succeeded.connect(self.backup_succeeded)
+        self.backup_worker.failed.connect(self.backup_failed)
+        self.backup_worker.cancelled.connect(self.backup_cancelled)
+        self.backup_worker.finished.connect(self.backup_finished)
+        self.backup_worker.start()
+
+    def cancel_backup(self):
+        if self.backup_worker and self.backup_worker.isRunning():
+            self.backup_worker.cancel()
+            self.cancel_button.setEnabled(False)
+            self.status.setText("!  Запрошена отмена резервного копирования…")
+
+    def backup_succeeded(self, path: str):
+        self.status.setText(f"✓  Резервная копия создана: {path}")
+        QMessageBox.information(self, "Готово", f"Резервная копия создана:\n{path}")
+
+    def backup_failed(self, details: str):
+        self.status.setText("!  Ошибка резервного копирования. Подробности в журнале.")
+        DetailsDialog("Ошибка ibcmd", details, self).exec()
+
+    def backup_cancelled(self):
+        self.status.setText("!  Резервное копирование отменено.")
+
+    def backup_finished(self):
+        self.start_button.setEnabled(True)
+        self.cancel_button.setEnabled(False)
+        self.progress.setVisible(False)
+
+    def open_log(self):
+        if not LOG_FILE.exists():
+            QMessageBox.information(self, "Журнал", "Журнал пока пуст.")
+            return
+        DetailsDialog("Журнал событий", LOG_FILE.read_text(encoding="utf-8", errors="replace"), self).exec()
+
+    def closeEvent(self, event):
+        worker = self.backup_worker
+        if worker and worker.isRunning():
+            answer = QMessageBox.question(
+                self, "Выполняется резервное копирование",
+                "Остановить процесс резервного копирования и закрыть приложение?"
+            )
+            if answer != QMessageBox.StandardButton.Yes:
+                event.ignore()
+                return
+            worker.cancel()
+            worker.wait(5000)
+        event.accept()
+
+
+if __name__ == "__main__":
+    app = QApplication(sys.argv)
+    app.setStyle("Fusion")
+    window = BackupStudio()
+    window.show()
+    sys.exit(app.exec())
