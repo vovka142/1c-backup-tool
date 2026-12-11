@@ -189,6 +189,7 @@ class BackupStudio(QMainWindow):
 
         db_card = self._card("01  Подключение к PostgreSQL")
         grid = QGridLayout(db_card)
+        grid.addWidget(self._section_heading("01  Подключение к PostgreSQL"), 0, 0, 1, 4)
         self.server = QComboBox()
         self.server.setEditable(True)
         self.server.addItems(self.servers)
@@ -198,33 +199,34 @@ class BackupStudio(QMainWindow):
         remove.setFixedWidth(42)
         add.clicked.connect(self.add_server)
         remove.clicked.connect(self.remove_server)
-        grid.addWidget(self._label("Сервер"), 0, 0)
-        grid.addWidget(self._label("Порт"), 0, 1)
-        grid.addWidget(self._label("Пользователь БД"), 0, 2)
-        grid.addWidget(self._label("Пароль БД"), 0, 3)
+        grid.addWidget(self._label("Сервер"), 1, 0)
+        grid.addWidget(self._label("Порт"), 1, 1)
+        grid.addWidget(self._label("Пользователь БД"), 1, 2)
+        grid.addWidget(self._label("Пароль БД"), 1, 3)
         server_row = QHBoxLayout()
         server_row.addWidget(self.server, 1)
         server_row.addWidget(add)
         server_row.addWidget(remove)
-        grid.addLayout(server_row, 1, 0)
+        grid.addLayout(server_row, 2, 0)
         self.port = QLineEdit("5432")
         self.db_user = QLineEdit()
         self.db_password = QLineEdit()
         self.db_password.setEchoMode(QLineEdit.EchoMode.Password)
-        grid.addWidget(self.port, 1, 1)
-        grid.addWidget(self.db_user, 1, 2)
-        grid.addWidget(self.db_password, 1, 3)
-        grid.addWidget(self._label("База данных"), 2, 0)
+        grid.addWidget(self.port, 2, 1)
+        grid.addWidget(self.db_user, 2, 2)
+        grid.addWidget(self.db_password, 2, 3)
+        grid.addWidget(self._label("База данных"), 3, 0)
         self.database = QComboBox()
         self.database.setEditable(True)
-        grid.addWidget(self.database, 3, 0, 1, 3)
+        grid.addWidget(self.database, 4, 0, 1, 3)
         self.load_button = QPushButton("↻  Найти базы")
         self.load_button.clicked.connect(self.load_databases)
-        grid.addWidget(self.load_button, 3, 3)
+        grid.addWidget(self.load_button, 4, 3)
         outer.addWidget(db_card)
 
         onec_card = self._card("02  Учётные данные 1С")
         form = QFormLayout(onec_card)
+        form.addRow(self._section_heading("02  Учётные данные 1С"))
         self.onec_user = QLineEdit()
         self.onec_password = QLineEdit()
         self.onec_password.setEchoMode(QLineEdit.EchoMode.Password)
@@ -237,6 +239,7 @@ class BackupStudio(QMainWindow):
 
         backup_card = self._card("03  Резервная копия")
         backup_layout = QVBoxLayout(backup_card)
+        backup_layout.addWidget(self._section_heading("03  Резервная копия"))
         backup_layout.addWidget(self._label("Папка для сохранения"))
         path_row = QHBoxLayout()
         self.backup_dir = QLineEdit()
@@ -307,12 +310,13 @@ class BackupStudio(QMainWindow):
     def _card(self, heading: str) -> QFrame:
         frame = QFrame()
         frame.setObjectName("card")
-        layout = QVBoxLayout(frame)
-        layout.setContentsMargins(18, 14, 18, 18)
-        label = QLabel(heading)
-        label.setObjectName("section")
-        layout.addWidget(label)
         return frame
+
+    @staticmethod
+    def _section_heading(text: str) -> QLabel:
+        label = QLabel(text)
+        label.setObjectName("section")
+        return label
 
     @staticmethod
     def _label(text: str) -> QLabel:
