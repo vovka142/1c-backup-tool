@@ -14,8 +14,8 @@ from PySide6.QtGui import QIcon, QFont
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QDialog, QFileDialog, QFormLayout,
     QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QMainWindow,
-    QMessageBox, QPushButton, QProgressBar, QPlainTextEdit, QSizePolicy, QVBoxLayout,
-    QWidget
+    QMessageBox, QPushButton, QProgressBar, QPlainTextEdit, QScrollArea,
+    QSizePolicy, QVBoxLayout, QWidget
 )
 
 APP_NAME = "1C Backup Studio"
@@ -172,8 +172,16 @@ class BackupStudio(QMainWindow):
         self._load_settings()
 
     def _build_ui(self):
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        self.setCentralWidget(scroll)
+
         root = QWidget()
-        self.setCentralWidget(root)
+        root.setMinimumWidth(0)
+        scroll.setWidget(root)
         outer = QVBoxLayout(root)
         outer.setContentsMargins(26, 20, 26, 18)
         outer.setSpacing(12)
@@ -253,7 +261,6 @@ class BackupStudio(QMainWindow):
         outer.addWidget(onec_card)
 
         backup_card = self._card("03  Резервная копия")
-        backup_card.setMinimumHeight(238)
         backup_layout = QVBoxLayout(backup_card)
         backup_layout.setContentsMargins(20, 18, 20, 20)
         backup_layout.setSpacing(12)
