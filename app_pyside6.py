@@ -387,7 +387,7 @@ class BackupStudio(QMainWindow):
             QMessageBox.warning(self, "Проверьте подключение", str(exc))
             return
         self.load_button.setEnabled(False)
-        self.status.setText("◌  Подключение к PostgreSQL…")
+        self.set_status("Подключение к PostgreSQL…", "busy")
         self.db_worker = DatabaseWorker(params)
         self.db_worker.completed.connect(self.databases_loaded)
         self.db_worker.failed.connect(self.database_failed)
@@ -400,11 +400,11 @@ class BackupStudio(QMainWindow):
         self.database.addItems(names)
         if current and current in names:
             self.database.setCurrentText(current)
-        self.status.setText(f"✓  Подключение успешно · найдено баз: {len(names)}")
+        self.set_status(f"Подключение успешно · найдено баз: {len(names)}", "success")
         self.update_preview()
 
     def database_failed(self, error: str):
-        self.status.setText("!  Не удалось получить список баз.")
+        self.set_status("Не удалось получить список баз", "error")
         QMessageBox.critical(self, "Ошибка PostgreSQL", error)
 
     def toggle_passwords(self, visible: bool):
@@ -462,7 +462,7 @@ class BackupStudio(QMainWindow):
         self.start_button.setEnabled(False)
         self.cancel_button.setEnabled(True)
         self.progress.setVisible(True)
-        self.status.setText("◌  Создаётся резервная копия…")
+        self.set_status("Создаётся резервная копия…", "busy")
         self.backup_worker = BackupWorker(args, output)
         self.backup_worker.succeeded.connect(self.backup_succeeded)
         self.backup_worker.failed.connect(self.backup_failed)
@@ -474,18 +474,34 @@ class BackupStudio(QMainWindow):
         if self.backup_worker and self.backup_worker.isRunning():
             self.backup_worker.cancel()
             self.cancel_button.setEnabled(False)
-            self.status.setText("!  Запрошена отмена резервного копирования…")
+            self.set_status("Запрошена отмена резервного копирования…", "warning")
+
+    def set_status(self, message: str, kind: str = "info"):
+        palettes = {
+            "info": ("#edf4ff", "#d8e6fb", "#28538b"),
+            "busy": ("#edf4ff", "#d8e6fb", "#28538b"),
+            "success": ("#edf8f1", "#ccebd7", "#216e42"),
+            "warning": ("#fff8e8", "#f3e2b8", "#8a5a12"),
+            "error": ("#fff1f0", "#f2d0cd", "#a52b23"),
+        }
+        background, border, foreground = palettes.get(kind, palettes["info"])
+        self.status.setText(f"●  {message}")
+        self.status.setStyleSheet(
+            f"background: {background}; border: 1px solid {border}; "
+            f"border-radius: 8px; padding: 11px 13px; color: {foreground}; "
+            "font-weight: 600;"
+        )
 
     def backup_succeeded(self, path: str):
-        self.status.setText(f"✓  Резервная копия создана: {path}")
+        self.set_status(f"Резервная копия создана: {path}", "success")
         QMessageBox.information(self, "Готово", f"Резервная копия создана:\n{path}")
 
     def backup_failed(self, details: str):
-        self.status.setText("!  Ошибка резервного копирования. Подробности в журнале.")
+        self.set_status("Ошибка резервного копирования · подробности в журнале", "error")
         DetailsDialog("Ошибка ibcmd", details, self).exec()
 
     def backup_cancelled(self):
-        self.status.setText("!  Резервное копирование отменено.")
+        self.set_status("Резервное копирование отменено", "warning")
 
     def backup_finished(self):
         self.start_button.setEnabled(True)
