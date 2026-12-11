@@ -10,6 +10,7 @@ from pathlib import Path
 
 import psycopg2
 from PySide6.QtCore import QThread, Signal, Qt
+from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QDialog, QFileDialog, QFormLayout,
     QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QMainWindow,
@@ -156,7 +157,10 @@ class DetailsDialog(QDialog):
 class BackupStudio(QMainWindow):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle(f"{APP_NAME} · Версия {APP_VERSION} · PostgreSQL")
+        self.setWindowTitle(f"{APP_NAME} · Версия 1 · PostgreSQL")
+        icon_path = BASE_DIR / "1c.svg"
+        if icon_path.is_file():
+            self.setWindowIcon(QIcon(str(icon_path)))
         self.resize(1000, 800)
         self.setMinimumSize(850, 680)
         self.servers = list(config.get("servers", []))
@@ -182,7 +186,7 @@ class BackupStudio(QMainWindow):
         titles.addWidget(subtitle)
         header.addLayout(titles)
         header.addStretch()
-        version = QLabel(f"ВЕРСИЯ {APP_VERSION}")
+        version = QLabel("ВЕРСИЯ 1")
         version.setObjectName("muted")
         header.addWidget(version)
         outer.addLayout(header)
@@ -501,6 +505,9 @@ class BackupStudio(QMainWindow):
 if __name__ == "__main__":
     app = QApplication(sys.argv)
     app.setStyle("Fusion")
+    icon_path = BASE_DIR / "1c.svg"
+    if icon_path.is_file():
+        app.setWindowIcon(QIcon(str(icon_path)))
     window = BackupStudio()
     window.show()
     sys.exit(app.exec())
