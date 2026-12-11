@@ -87,7 +87,7 @@ python app_pyside6.py
 
 Сборка запускается автоматически при push в ветку `main`, при создании тега вида `v*`, а также вручную через GitHub Actions.
 
-Workflow собирает одnofайловое Windows-приложение с помощью PyInstaller. Готовый файл:
+Workflow собирает однофайловое Windows-приложение с помощью PyInstaller. Готовый файл:
 
 `dist/1C-Backup-Studio-v1.exe`
 
