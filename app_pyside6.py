@@ -14,7 +14,7 @@ from PySide6.QtGui import QIcon, QFont
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QDialog, QFileDialog, QFormLayout,
     QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QMainWindow,
-    QMessageBox, QPushButton, QProgressBar, QPlainTextEdit, QVBoxLayout,
+    QMessageBox, QPushButton, QProgressBar, QPlainTextEdit, QSizePolicy, QVBoxLayout,
     QWidget
 )
 
@@ -272,9 +272,15 @@ class BackupStudio(QMainWindow):
         buttons = QHBoxLayout()
         self.start_button = QPushButton("▶  СОЗДАТЬ РЕЗЕРВНУЮ КОПИЮ")
         self.start_button.setObjectName("primary")
+        self.start_button.setMinimumWidth(280)
+        self.start_button.setMinimumHeight(44)
+        self.start_button.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self.start_button.clicked.connect(self.start_backup)
         self.cancel_button = QPushButton("ОТМЕНИТЬ")
         self.cancel_button.setObjectName("danger")
+        self.cancel_button.setMinimumWidth(124)
+        self.cancel_button.setMinimumHeight(44)
+        self.cancel_button.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
         self.cancel_button.setEnabled(False)
         self.cancel_button.clicked.connect(self.cancel_backup)
         buttons.addWidget(self.start_button, 1)
@@ -324,8 +330,8 @@ class BackupStudio(QMainWindow):
             QPushButton#danger:hover { background: #ffebe9; border-color: #e9b8b2; }
             QProgressBar { background: #e8edf4; border: 0; border-radius: 3px; height: 6px; text-align: center; }
             QProgressBar::chunk { background: #3978d6; border-radius: 3px; }
-            QCheckBox { color: #53657b; spacing: 8px; }
-            QCheckBox::indicator { width: 16px; height: 16px; }
+            QCheckBox { background: transparent; color: #53657b; spacing: 8px; }
+            QCheckBox::indicator { background: transparent; width: 16px; height: 16px; }
         """)
     def _card(self, heading: str) -> QFrame:
         frame = QFrame()
