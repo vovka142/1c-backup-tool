@@ -34,6 +34,7 @@ jobs:
           pyinstaller --noconfirm --clean --onefile --windowed
           --name 1C-Backup-Studio-v1
           --icon 1c.ico
+          --add-data "1c.svg;."
           app_pyside6.py
 
       - name: Upload executable
