@@ -21,6 +21,7 @@ from PySide6.QtWidgets import (
 APP_NAME = "1C Backup Studio"
 APP_VERSION = "1.0"
 BASE_DIR = Path(sys.executable).resolve().parent if getattr(sys, "frozen", False) else Path(__file__).resolve().parent
+RESOURCE_DIR = Path(getattr(sys, "_MEIPASS", BASE_DIR))
 CONFIG_FILE = BASE_DIR / "config.json"
 LOG_FILE = BASE_DIR / "backup.log"
 DEFAULT_CONFIG = {
@@ -158,7 +159,7 @@ class BackupStudio(QMainWindow):
     def __init__(self):
         super().__init__()
         self.setWindowTitle(f"{APP_NAME} · Версия 1 · PostgreSQL")
-        icon_path = BASE_DIR / "1c.svg"
+        icon_path = RESOURCE_DIR / "1c.svg"
         if icon_path.is_file():
             self.setWindowIcon(QIcon(str(icon_path)))
         self.resize(1000, 800)
