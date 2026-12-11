@@ -253,6 +253,7 @@ class BackupStudio(QMainWindow):
         outer.addWidget(onec_card)
 
         backup_card = self._card("03  Резервная копия")
+        backup_card.setMinimumHeight(238)
         backup_layout = QVBoxLayout(backup_card)
         backup_layout.setContentsMargins(20, 18, 20, 20)
         backup_layout.setSpacing(12)
@@ -331,7 +332,7 @@ class BackupStudio(QMainWindow):
             QProgressBar { background: #e8edf4; border: 0; border-radius: 3px; height: 6px; text-align: center; }
             QProgressBar::chunk { background: #3978d6; border-radius: 3px; }
             QCheckBox { background: transparent; color: #53657b; spacing: 8px; }
-            QCheckBox::indicator { background: transparent; width: 16px; height: 16px; }
+            /* Keep the native Fusion indicator so its check mark remains visible. */
         """)
     def _card(self, heading: str) -> QFrame:
         frame = QFrame()
