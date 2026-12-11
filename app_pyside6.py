@@ -87,6 +87,18 @@ class DatabaseWorker(QThread):
             self.failed.emit(str(exc))
 
 
+def decode_process_output(data: bytes) -> str:
+    """Decode ibcmd output, preferring UTF-8 and falling back to Windows code pages."""
+    if not data:
+        return ""
+    for encoding in ("utf-8-sig", "cp866", "cp1251"):
+        try:
+            return data.decode(encoding)
+        except UnicodeDecodeError:
+            continue
+    return data.decode("utf-8", errors="replace")
+
+
 class BackupWorker(QThread):
     succeeded = Signal(str)
     failed = Signal(str)
@@ -116,24 +128,26 @@ class BackupWorker(QThread):
                 creationflags=flags
             )
             stdout, stderr = self.process.communicate()
-            encoding = "cp866" if os.name == "nt" else "utf-8"
-            out = stdout.decode(encoding, errors="replace")
-            err = stderr.decode(encoding, errors="replace")
+            out = decode_process_output(stdout)
+            err = decode_process_output(stderr)
+            # Windows may expose a failing process status as an unsigned DWORD.
+            return_code = self.process.returncode
+            display_code = return_code - 2**32 if return_code > 2**31 - 1 else return_code
             # Never log args: they contain database and 1C credentials.
             log(f"Backup target: {self.output_file}")
-            log(f"Exit code: {self.process.returncode}")
+            log(f"Exit code: {display_code}")
             if out.strip():
                 log("STDOUT:\n" + out)
             if err.strip():
                 log("STDERR:\n" + err)
             if self.cancel_requested.is_set():
                 self.cancelled.emit()
-            elif self.process.returncode == 0 and Path(self.output_file).is_file():
+            elif return_code == 0 and Path(self.output_file).is_file():
                 self.succeeded.emit(self.output_file)
-            elif self.process.returncode == 0:
+            elif return_code == 0:
                 self.failed.emit("ibcmd завершился без ошибки, но файл .dt не найден.\n" + out + "\n" + err)
             else:
-                self.failed.emit(f"Код завершения: {self.process.returncode}\n\n{out}\n{err}")
+                self.failed.emit(f"Код завершения: {display_code}\n\n{out}\n{err}")
         except Exception as exc:
             self.failed.emit(str(exc))
         finally:
@@ -256,8 +270,8 @@ class BackupStudio(QMainWindow):
 
         backup_card = self._card("03  Резервная копия")
         backup_layout = QVBoxLayout(backup_card)
-        backup_layout.setContentsMargins(20, 18, 20, 20)
-        backup_layout.setSpacing(12)
+        backup_layout.setContentsMargins(20, 16, 20, 18)
+        backup_layout.setSpacing(8)
         backup_layout.addWidget(self._section_heading("03  Резервная копия"))
         backup_layout.addWidget(self._label("Папка для сохранения"))
         path_row = QHBoxLayout()
@@ -270,10 +284,15 @@ class BackupStudio(QMainWindow):
         backup_layout.addLayout(path_row)
         self.preview = QLabel("Имя файла будет сформировано автоматически")
         self.preview.setObjectName("muted")
+        self.preview.setWordWrap(True)
+        self.preview.setMinimumHeight(30)
+        self.preview.setMaximumHeight(38)
+        self.preview.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
         backup_layout.addWidget(self.preview)
         self.status = QLabel("●  Готово к работе")
         self.status.setObjectName("status")
         self.status.setFixedHeight(24)
+        self.status.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         backup_layout.addWidget(self.status)
 
         self.progress = QProgressBar()
@@ -283,18 +302,18 @@ class BackupStudio(QMainWindow):
         backup_layout.addWidget(self.progress)
 
         buttons = QHBoxLayout()
-        buttons.setSpacing(12)
-        buttons.setContentsMargins(0, 2, 0, 0)
+        buttons.setSpacing(10)
+        buttons.setContentsMargins(0, 0, 0, 0)
         self.start_button = QPushButton("▶  СОЗДАТЬ РЕЗЕРВНУЮ КОПИЮ")
         self.start_button.setObjectName("primary")
-        self.start_button.setMinimumWidth(280)
-        self.start_button.setMinimumHeight(44)
+        self.start_button.setMinimumWidth(0)
+        self.start_button.setFixedHeight(44)
         self.start_button.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self.start_button.clicked.connect(self.start_backup)
         self.cancel_button = QPushButton("ОТМЕНИТЬ")
         self.cancel_button.setObjectName("danger")
-        self.cancel_button.setMinimumWidth(124)
-        self.cancel_button.setMinimumHeight(44)
+        self.cancel_button.setFixedWidth(132)
+        self.cancel_button.setFixedHeight(44)
         self.cancel_button.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
         self.cancel_button.setEnabled(False)
         self.cancel_button.clicked.connect(self.cancel_backup)
