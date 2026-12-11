@@ -18,7 +18,7 @@ from PySide6.QtWidgets import (
 )
 
 APP_NAME = "1C Backup Studio"
-APP_VERSION = "3.0.0"
+APP_VERSION = "1.0"
 BASE_DIR = Path(sys.executable).resolve().parent if getattr(sys, "frozen", False) else Path(__file__).resolve().parent
 CONFIG_FILE = BASE_DIR / "config.json"
 LOG_FILE = BASE_DIR / "backup.log"
@@ -156,7 +156,7 @@ class DetailsDialog(QDialog):
 class BackupStudio(QMainWindow):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle(f"{APP_NAME} · PostgreSQL")
+        self.setWindowTitle(f"{APP_NAME} · Версия {APP_VERSION} · PostgreSQL")
         self.resize(1000, 800)
         self.setMinimumSize(850, 680)
         self.servers = list(config.get("servers", []))
@@ -182,7 +182,7 @@ class BackupStudio(QMainWindow):
         titles.addWidget(subtitle)
         header.addLayout(titles)
         header.addStretch()
-        version = QLabel(f"v{APP_VERSION}")
+        version = QLabel(f"ВЕРСИЯ {APP_VERSION}")
         version.setObjectName("muted")
         header.addWidget(version)
         outer.addLayout(header)
@@ -283,28 +283,29 @@ class BackupStudio(QMainWindow):
         outer.addLayout(footer)
 
         self.setStyleSheet("""
-            QWidget { background: #0b1120; color: #e2e8f0; font-size: 13px; }
-            QMainWindow { background: #0b1120; }
-            QFrame#card { background: #111c30; border: 1px solid #263750; border-radius: 12px; }
-            QLabel#appTitle { font-size: 25px; font-weight: 700; color: #f8fafc; }
-            QLabel#muted { color: #94a3b8; }
-            QLabel#section { color: #f1f5f9; font-size: 16px; font-weight: 700; }
-            QLabel#status { background: #17243a; border-radius: 8px; padding: 10px; color: #cbd5e1; }
+            QWidget { background: #f4f7fb; color: #243247; font-size: 13px; }
+            QMainWindow { background: #f4f7fb; }
+            QFrame#card { background: #ffffff; border: 1px solid #dce4ef; border-radius: 12px; }
+            QLabel#appTitle { font-size: 25px; font-weight: 700; color: #17263d; }
+            QLabel#muted { color: #718096; }
+            QLabel#section { color: #243b5a; font-size: 16px; font-weight: 700; }
+            QLabel#status { background: #eaf1fb; border: 1px solid #d7e3f3; border-radius: 8px; padding: 10px; color: #294568; }
             QLineEdit, QComboBox, QPlainTextEdit {
-                background: #0b1628; border: 1px solid #334155; border-radius: 7px;
-                padding: 9px; selection-background-color: #2563eb;
+                background: #ffffff; color: #243247; border: 1px solid #cbd6e4;
+                border-radius: 7px; padding: 9px; selection-background-color: #b9d4ff;
             }
-            QLineEdit:focus, QComboBox:focus { border: 1px solid #3b82f6; }
-            QPushButton { background: #263750; border: 0; border-radius: 7px; padding: 10px 14px; }
-            QPushButton:hover { background: #334b6b; }
-            QPushButton:disabled { color: #64748b; background: #1e293b; }
-            QPushButton#primary { background: #2563eb; font-weight: 700; }
+            QLineEdit:focus, QComboBox:focus { border: 1px solid #4385df; }
+            QComboBox QAbstractItemView { background: #ffffff; color: #243247; selection-background-color: #e3efff; }
+            QPushButton { background: #e7edf5; color: #29405f; border: 1px solid #d5deea; border-radius: 7px; padding: 10px 14px; }
+            QPushButton:hover { background: #dce7f5; }
+            QPushButton:disabled { color: #9aa8b8; background: #eef2f6; }
+            QPushButton#primary { background: #2563eb; color: #ffffff; border: 0; font-weight: 700; }
             QPushButton#primary:hover { background: #1d4ed8; }
-            QPushButton#danger { background: #7f1d1d; }
-            QPushButton#danger:hover { background: #991b1b; }
-            QProgressBar { background: #1e293b; border: 0; border-radius: 3px; height: 7px; text-align: center; }
+            QPushButton#danger { background: #fff0f0; color: #b42318; border: 1px solid #f3c7c3; }
+            QPushButton#danger:hover { background: #ffe1df; }
+            QProgressBar { background: #e5ebf3; border: 0; border-radius: 3px; height: 7px; text-align: center; }
             QProgressBar::chunk { background: #3b82f6; border-radius: 3px; }
-            QCheckBox { color: #94a3b8; spacing: 8px; }
+            QCheckBox { color: #62748a; spacing: 8px; }
         """)
 
     def _card(self, heading: str) -> QFrame:
