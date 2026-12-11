@@ -14,8 +14,8 @@ from PySide6.QtGui import QIcon, QFont
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QDialog, QFileDialog, QFormLayout,
     QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QMainWindow,
-    QMessageBox, QPushButton, QProgressBar, QPlainTextEdit, QScrollArea,
-    QSizePolicy, QVBoxLayout, QWidget
+    QMessageBox, QPushButton, QProgressBar, QPlainTextEdit, QSizePolicy,
+    QVBoxLayout, QWidget
 )
 
 APP_NAME = "1C Backup Studio"
@@ -172,19 +172,11 @@ class BackupStudio(QMainWindow):
         self._load_settings()
 
     def _build_ui(self):
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setFrameShape(QFrame.Shape.NoFrame)
-        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
-        self.setCentralWidget(scroll)
-
         root = QWidget()
-        root.setMinimumWidth(0)
-        scroll.setWidget(root)
+        self.setCentralWidget(root)
         outer = QVBoxLayout(root)
-        outer.setContentsMargins(26, 20, 26, 18)
-        outer.setSpacing(12)
+        outer.setContentsMargins(16, 10, 16, 10)
+        outer.setSpacing(7)
 
         header = QHBoxLayout()
         titles = QVBoxLayout()
@@ -203,9 +195,9 @@ class BackupStudio(QMainWindow):
 
         db_card = self._card("01  Подключение к PostgreSQL")
         grid = QGridLayout(db_card)
-        grid.setContentsMargins(20, 18, 20, 20)
-        grid.setHorizontalSpacing(14)
-        grid.setVerticalSpacing(10)
+        grid.setContentsMargins(14, 10, 14, 12)
+        grid.setHorizontalSpacing(10)
+        grid.setVerticalSpacing(6)
         for column in range(4):
             grid.setColumnStretch(column, 1)
         grid.addWidget(self._section_heading("01  Подключение к PostgreSQL"), 0, 0, 1, 4)
@@ -245,9 +237,9 @@ class BackupStudio(QMainWindow):
 
         onec_card = self._card("02  Учётные данные 1С")
         form = QFormLayout(onec_card)
-        form.setContentsMargins(20, 18, 20, 20)
-        form.setHorizontalSpacing(18)
-        form.setVerticalSpacing(10)
+        form.setContentsMargins(14, 10, 14, 12)
+        form.setHorizontalSpacing(14)
+        form.setVerticalSpacing(6)
         form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
         form.addRow(self._section_heading("02  Учётные данные 1С"))
         self.onec_user = QLineEdit()
@@ -262,8 +254,8 @@ class BackupStudio(QMainWindow):
 
         backup_card = self._card("03  Резервная копия")
         backup_layout = QVBoxLayout(backup_card)
-        backup_layout.setContentsMargins(20, 18, 20, 20)
-        backup_layout.setSpacing(12)
+        backup_layout.setContentsMargins(14, 10, 14, 12)
+        backup_layout.setSpacing(6)
         backup_layout.addWidget(self._section_heading("03  Резервная копия"))
         backup_layout.addWidget(self._label("Папка для сохранения"))
         path_row = QHBoxLayout()
@@ -281,13 +273,13 @@ class BackupStudio(QMainWindow):
         self.start_button = QPushButton("▶  СОЗДАТЬ РЕЗЕРВНУЮ КОПИЮ")
         self.start_button.setObjectName("primary")
         self.start_button.setMinimumWidth(280)
-        self.start_button.setMinimumHeight(44)
+        self.start_button.setMinimumHeight(38)
         self.start_button.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self.start_button.clicked.connect(self.start_backup)
         self.cancel_button = QPushButton("ОТМЕНИТЬ")
         self.cancel_button.setObjectName("danger")
         self.cancel_button.setMinimumWidth(124)
-        self.cancel_button.setMinimumHeight(44)
+        self.cancel_button.setMinimumHeight(38)
         self.cancel_button.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
         self.cancel_button.setEnabled(False)
         self.cancel_button.clicked.connect(self.cancel_backup)
