@@ -163,8 +163,8 @@ class BackupStudio(QMainWindow):
         icon_path = RESOURCE_DIR / "1c.svg"
         if icon_path.is_file():
             self.setWindowIcon(QIcon(str(icon_path)))
-        self.resize(1000, 800)
-        self.setMinimumSize(850, 680)
+        self.resize(1040, 820)
+        self.setMinimumSize(780, 640)
         self.servers = list(config.get("servers", []))
         self.db_worker: DatabaseWorker | None = None
         self.backup_worker: BackupWorker | None = None
@@ -175,8 +175,8 @@ class BackupStudio(QMainWindow):
         root = QWidget()
         self.setCentralWidget(root)
         outer = QVBoxLayout(root)
-        outer.setContentsMargins(30, 24, 30, 22)
-        outer.setSpacing(14)
+        outer.setContentsMargins(26, 20, 26, 18)
+        outer.setSpacing(12)
 
         header = QHBoxLayout()
         titles = QVBoxLayout()
@@ -197,7 +197,9 @@ class BackupStudio(QMainWindow):
         grid = QGridLayout(db_card)
         grid.setContentsMargins(20, 18, 20, 20)
         grid.setHorizontalSpacing(14)
-        grid.setVerticalSpacing(12)
+        grid.setVerticalSpacing(10)
+        for column in range(4):
+            grid.setColumnStretch(column, 1)
         grid.addWidget(self._section_heading("01  Подключение к PostgreSQL"), 0, 0, 1, 4)
         self.server = QComboBox()
         self.server.setEditable(True)
@@ -237,7 +239,8 @@ class BackupStudio(QMainWindow):
         form = QFormLayout(onec_card)
         form.setContentsMargins(20, 18, 20, 20)
         form.setHorizontalSpacing(18)
-        form.setVerticalSpacing(12)
+        form.setVerticalSpacing(10)
+        form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
         form.addRow(self._section_heading("02  Учётные данные 1С"))
         self.onec_user = QLineEdit()
         self.onec_password = QLineEdit()
@@ -298,12 +301,13 @@ class BackupStudio(QMainWindow):
 
         self.setStyleSheet("""
             QWidget { background: #f5f7fb; color: #263449; font-family: "Segoe UI"; font-size: 10pt; }
+            QLabel { background: transparent; }
             QMainWindow { background: #f5f7fb; }
             QFrame#card { background: #fff; border: 1px solid #e2e8f0; border-radius: 12px; }
             QLabel#appTitle { font-size: 23pt; font-weight: 700; color: #17263d; }
             QLabel#muted { color: #718096; }
             QLabel#section { color: #203653; font-size: 12pt; font-weight: 650; padding-bottom: 5px; }
-            QLabel#status { background: #edf4ff; border: 1px solid #d8e6fb; border-radius: 8px; padding: 11px 13px; color: #28538b; font-weight: 600; }
+            QLabel#status { background: transparent; border: none; padding: 5px 2px; color: #28538b; font-weight: 600; }
             QLineEdit, QComboBox, QPlainTextEdit { background: #fff; color: #263449; border: 1px solid #cbd5e1; border-radius: 7px; padding: 8px 10px; min-height: 21px; selection-background-color: #c9ddff; }
             QLineEdit:hover, QComboBox:hover { border-color: #aabbd0; }
             QLineEdit:focus, QComboBox:focus { border: 1px solid #3978d6; }
@@ -477,19 +481,15 @@ class BackupStudio(QMainWindow):
             self.set_status("Запрошена отмена резервного копирования…", "warning")
 
     def set_status(self, message: str, kind: str = "info"):
-        palettes = {
-            "info": ("#edf4ff", "#d8e6fb", "#28538b"),
-            "busy": ("#edf4ff", "#d8e6fb", "#28538b"),
-            "success": ("#edf8f1", "#ccebd7", "#216e42"),
-            "warning": ("#fff8e8", "#f3e2b8", "#8a5a12"),
-            "error": ("#fff1f0", "#f2d0cd", "#a52b23"),
+        colors = {
+            "info": "#52657d", "busy": "#28538b", "success": "#216e42",
+            "warning": "#8a5a12", "error": "#a52b23",
         }
-        background, border, foreground = palettes.get(kind, palettes["info"])
+        foreground = colors.get(kind, colors["info"])
         self.status.setText(f"●  {message}")
         self.status.setStyleSheet(
-            f"background: {background}; border: 1px solid {border}; "
-            f"border-radius: 8px; padding: 11px 13px; color: {foreground}; "
-            "font-weight: 600;"
+            f"background: transparent; border: none; padding: 5px 2px; "
+            f"color: {foreground}; font-weight: 600;"
         )
 
     def backup_succeeded(self, path: str):
