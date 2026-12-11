@@ -228,7 +228,9 @@ class BackupStudio(QMainWindow):
         grid.addWidget(self.db_password, 2, 3)
         grid.addWidget(self._label("База данных"), 3, 0)
         self.database = QComboBox()
-        self.database.setEditable(True)
+        self.database.setEditable(False)
+        self.database.setPlaceholderText("Сначала нажмите «Найти базы»")
+        self.database.currentTextChanged.connect(self.update_preview)
         grid.addWidget(self.database, 4, 0, 1, 3)
         self.load_button = QPushButton("↻  Найти базы")
         self.load_button.clicked.connect(self.load_databases)
@@ -412,6 +414,9 @@ class BackupStudio(QMainWindow):
             self.database.setCurrentText(current)
         self.set_status(f"Подключение успешно · найдено баз: {len(names)}", "success")
         self.update_preview()
+        if names:
+            self.database.setFocus()
+            self.database.showPopup()
 
     def database_failed(self, error: str):
         self.set_status("Не удалось получить список баз", "error")
