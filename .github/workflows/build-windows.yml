@@ -32,7 +32,6 @@ jobs:
         run: >-
           pyinstaller --noconfirm --clean --onefile --windowed
           --name 1C-Backup-Studio-PySide6
-          --collect-all PySide6
           app_pyside6.py
 
       - name: Upload executable
