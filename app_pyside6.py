@@ -1,388 +1,453 @@
 from __future__ import annotations
 
-import json
-import os
-import subprocess
 import sys
-import threading
 from datetime import datetime
 from pathlib import Path
 
-import psycopg2
-from PySide6.QtCore import QThread, Signal, Qt
-from PySide6.QtGui import QIcon, QFont
+from PySide6.QtCore import Qt, QTimer, QUrl
+from PySide6.QtGui import QDesktopServices, QFont, QIcon
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QDialog, QFileDialog, QFormLayout,
     QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QMainWindow,
-    QMessageBox, QPushButton, QProgressBar, QPlainTextEdit, QSizePolicy,
-    QVBoxLayout, QWidget
+    QMessageBox, QPushButton, QProgressBar, QPlainTextEdit, QScrollArea,
+    QSizePolicy, QStackedWidget, QVBoxLayout, QWidget,
 )
 
-APP_NAME = "1C Backup Studio"
-APP_VERSION = "1.0"
-BASE_DIR = Path(sys.executable).resolve().parent if getattr(sys, "frozen", False) else Path(__file__).resolve().parent
+from backup_studio.config import APP_NAME, APP_VERSION, CONFIG_FILE, LOG_FILE, load_config, save_config
+from backup_studio.services import find_ibcmd, safe_backup_name, write_log
+from backup_studio.workers import BackupWorker, DatabaseWorker, UpdateCheckWorker
+
+BASE_DIR = Path(__file__).resolve().parent
 RESOURCE_DIR = Path(getattr(sys, "_MEIPASS", BASE_DIR))
-CONFIG_FILE = BASE_DIR / "config.json"
-LOG_FILE = BASE_DIR / "backup.log"
-DEFAULT_CONFIG = {
-    "servers": [], "last_server": "", "last_port": "5432",
-    "last_db_user": "", "last_1c_user": "", "last_backup_dir": ""
-}
 
-
-def load_config() -> dict:
-    try:
-        data = json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
-        if isinstance(data, dict):
-            return {**DEFAULT_CONFIG, **data}
-    except (OSError, json.JSONDecodeError):
-        pass
-    return DEFAULT_CONFIG.copy()
-
-
-config = load_config()
-
-
-def save_config() -> None:
-    temp = CONFIG_FILE.with_suffix(".tmp")
-    temp.write_text(json.dumps(config, indent=2, ensure_ascii=False), encoding="utf-8")
-    temp.replace(CONFIG_FILE)
-
-
-def find_ibcmd() -> str | None:
-    roots = (
-        Path(os.environ.get("PROGRAMFILES", r"C:\Program Files")) / "1cv8",
-        Path(os.environ.get("PROGRAMFILES(X86)", r"C:\Program Files (x86)")) / "1cv8",
-    )
-    candidates = [p / "bin" / "ibcmd.exe" for root in roots if root.is_dir()
-                  for p in root.iterdir() if (p / "bin" / "ibcmd.exe").is_file()]
-    if not candidates:
-        return None
-    return str(sorted(candidates, key=lambda p: p.parent.parent.name, reverse=True)[0])
-
-
-def log(message: str) -> None:
-    with LOG_FILE.open("a", encoding="utf-8") as stream:
-        stream.write(f"[{datetime.now():%Y-%m-%d %H:%M:%S}] {message.rstrip()}\n")
-
-
-class DatabaseWorker(QThread):
-    completed = Signal(list)
-    failed = Signal(str)
-
-    def __init__(self, params: dict):
-        super().__init__()
-        self.params = params
-
-    def run(self):
-        try:
-            with psycopg2.connect(**self.params) as conn:
-                with conn.cursor() as cur:
-                    cur.execute(
-                        "SELECT datname FROM pg_database "
-                        "WHERE datistemplate = false ORDER BY datname"
-                    )
-                    self.completed.emit([row[0] for row in cur.fetchall()])
-        except Exception as exc:
-            self.failed.emit(str(exc))
-
-
-def decode_process_output(data: bytes) -> str:
-    """Decode ibcmd output, preferring UTF-8 and falling back to Windows code pages."""
-    if not data:
-        return ""
-    for encoding in ("utf-8-sig", "cp866", "cp1251"):
-        try:
-            return data.decode(encoding)
-        except UnicodeDecodeError:
-            continue
-    return data.decode("utf-8", errors="replace")
-
-
-class BackupWorker(QThread):
-    succeeded = Signal(str)
-    failed = Signal(str)
-    cancelled = Signal()
-
-    def __init__(self, args: list[str], output_file: str):
-        super().__init__()
-        self.args = args
-        self.output_file = output_file
-        self.process: subprocess.Popen | None = None
-        self.cancel_requested = threading.Event()
-
-    def cancel(self):
-        self.cancel_requested.set()
-        process = self.process
-        if process and process.poll() is None:
-            try:
-                process.terminate()
-            except OSError:
-                pass
-
-    def run(self):
-        try:
-            flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-            self.process = subprocess.Popen(
-                self.args, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                creationflags=flags
-            )
-            stdout, stderr = self.process.communicate()
-            out = decode_process_output(stdout)
-            err = decode_process_output(stderr)
-            # Windows may expose a failing process status as an unsigned DWORD.
-            return_code = self.process.returncode
-            display_code = return_code - 2**32 if return_code > 2**31 - 1 else return_code
-            # Never log args: they contain database and 1C credentials.
-            log(f"Backup target: {self.output_file}")
-            log(f"Exit code: {display_code}")
-            if out.strip():
-                log("STDOUT:\n" + out)
-            if err.strip():
-                log("STDERR:\n" + err)
-            if self.cancel_requested.is_set():
-                self.cancelled.emit()
-            elif return_code == 0 and Path(self.output_file).is_file():
-                self.succeeded.emit(self.output_file)
-            elif return_code == 0:
-                self.failed.emit("ibcmd завершился без ошибки, но файл .dt не найден.\n" + out + "\n" + err)
-            else:
-                self.failed.emit(f"Код завершения: {display_code}\n\n{out}\n{err}")
-        except Exception as exc:
-            self.failed.emit(str(exc))
-        finally:
-            self.process = None
+DARK_QSS = r"""
+* { font-family: "Segoe UI Variable", "Segoe UI", sans-serif; font-size: 13px; }
+QMainWindow, QWidget#root { background: #f5f5f7; color: #1d1d1f; }
+QWidget#sidebar { background: #ececf0; border-right: 1px solid #dedee3; }
+QLabel { background: transparent; }
+QLabel#brand { font-size: 17px; font-weight: 700; color: #202024; }
+QLabel#brandMark { background: #e5484d; color: white; border-radius: 11px; font-size: 15px; font-weight: 800; }
+QLabel#muted { color: #85858d; }
+QLabel#eyebrow { color: #85858d; font-size: 11px; font-weight: 700; letter-spacing: 1px; }
+QLabel#pageTitle { font-size: 29px; font-weight: 750; color: #1d1d1f; }
+QLabel#cardTitle { font-size: 15px; font-weight: 700; color: #242428; }
+QFrame#card { background: #ffffff; border: 1px solid #e6e6eb; border-radius: 15px; }
+QFrame#metric { background: #ffffff; border: 1px solid #e6e6eb; border-radius: 13px; }
+QLabel#metricValue { font-size: 23px; font-weight: 750; color: #202024; }
+QLabel#metricCaption { color: #85858d; font-size: 12px; }
+QLineEdit, QComboBox, QPlainTextEdit { background: #fbfbfd; color: #222226; border: 1px solid #d8d8df; border-radius: 9px; padding: 9px 11px; min-height: 21px; selection-background-color: #b9d5ff; }
+QLineEdit:hover, QComboBox:hover { border-color: #b9b9c2; }
+QLineEdit:focus, QComboBox:focus, QPlainTextEdit:focus { background: #ffffff; border: 1px solid #0a84ff; }
+QComboBox::drop-down { border: 0; width: 28px; }
+QComboBox QAbstractItemView { background: #fff; color: #222226; border: 1px solid #dedee5; selection-background-color: #e5f1ff; selection-color: #075fba; padding: 5px; }
+QPushButton { background: #e9e9ee; color: #252529; border: 1px solid #dedee5; border-radius: 9px; padding: 9px 14px; min-height: 20px; font-weight: 600; }
+QPushButton:hover { background: #dedee5; }
+QPushButton:pressed { background: #d1d1d9; }
+QPushButton:disabled { color: #a7a7ae; background: #f0f0f3; border-color: #e9e9ed; }
+QPushButton#primary { background: #0a84ff; color: white; border: 1px solid #0a84ff; font-weight: 700; }
+QPushButton#primary:hover { background: #0077ed; border-color: #0077ed; }
+QPushButton#primary:pressed { background: #0066cc; }
+QPushButton#destructive { background: #fff0ef; color: #c9342d; border: 1px solid #f4d0cd; }
+QPushButton#nav { background: transparent; color: #55555d; border: 0; text-align: left; padding: 10px 12px; font-weight: 600; }
+QPushButton#nav:hover { background: #e2e2e8; }
+QPushButton#nav:checked { background: #d9eaff; color: #0866c6; }
+QProgressBar { background: #e8e8ed; border: 0; border-radius: 4px; height: 7px; text-align: center; }
+QProgressBar::chunk { background: #0a84ff; border-radius: 4px; }
+QCheckBox { color: #55555d; spacing: 8px; }
+QScrollArea { border: 0; background: transparent; }
+"""
 
 
 class DetailsDialog(QDialog):
     def __init__(self, title: str, content: str, parent=None):
         super().__init__(parent)
         self.setWindowTitle(title)
-        self.resize(760, 440)
+        self.resize(760, 480)
         layout = QVBoxLayout(self)
         view = QPlainTextEdit()
-        view.setFont(QFont("Cascadia Mono", 10))
         view.setReadOnly(True)
         view.setPlainText(content)
+        view.setFont(QFont("Cascadia Code", 10))
         layout.addWidget(view)
+        actions = QHBoxLayout()
+        actions.addStretch()
         close = QPushButton("Закрыть")
         close.clicked.connect(self.accept)
-        layout.addWidget(close, alignment=Qt.AlignmentFlag.AlignRight)
+        actions.addWidget(close)
+        layout.addLayout(actions)
 
 
 class BackupStudio(QMainWindow):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle(f"{APP_NAME} · Версия 1 · PostgreSQL")
-        icon_path = RESOURCE_DIR / "1c.svg"
-        if icon_path.is_file():
-            self.setWindowIcon(QIcon(str(icon_path)))
-        # Fixed geometry keeps the form aligned and prevents clipping on manual resize.
-        self.setFixedSize(1040, 820)
-        self.servers = list(config.get("servers", []))
+        self.setWindowTitle(f"{APP_NAME} · {APP_VERSION}")
+        self.setMinimumSize(980, 700)
+        self.resize(1180, 800)
+        icon = RESOURCE_DIR / "1c.svg"
+        if icon.is_file():
+            self.setWindowIcon(QIcon(str(icon)))
+        self.config = load_config()
+        self.servers = list(self.config.get("servers", []))
         self.db_worker: DatabaseWorker | None = None
         self.backup_worker: BackupWorker | None = None
+        self.update_worker: UpdateCheckWorker | None = None
         self._build_ui()
         self._load_settings()
+        self._refresh_dashboard()
 
     def _build_ui(self):
         root = QWidget()
+        root.setObjectName("root")
         self.setCentralWidget(root)
-        outer = QVBoxLayout(root)
-        outer.setContentsMargins(26, 20, 26, 18)
-        outer.setSpacing(12)
+        shell = QHBoxLayout(root)
+        shell.setContentsMargins(0, 0, 0, 0)
+        shell.setSpacing(0)
 
-        header = QHBoxLayout()
-        titles = QVBoxLayout()
-        title = QLabel("1C BACKUP STUDIO")
-        title.setObjectName("appTitle")
-        subtitle = QLabel("Резервное копирование информационных баз · PostgreSQL")
-        subtitle.setObjectName("muted")
-        titles.addWidget(title)
-        titles.addWidget(subtitle)
-        header.addLayout(titles)
-        header.addStretch()
-        version = QLabel("ВЕРСИЯ 1")
-        version.setObjectName("muted")
-        header.addWidget(version)
-        outer.addLayout(header)
+        sidebar = QWidget()
+        sidebar.setObjectName("sidebar")
+        sidebar.setFixedWidth(224)
+        side = QVBoxLayout(sidebar)
+        side.setContentsMargins(16, 22, 16, 18)
+        side.setSpacing(8)
+        brand_row = QHBoxLayout()
+        mark = QLabel("1C")
+        mark.setObjectName("brandMark")
+        mark.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        mark.setFixedSize(34, 34)
+        brand = QLabel("Backup Studio")
+        brand.setObjectName("brand")
+        brand_row.addWidget(mark)
+        brand_row.addWidget(brand)
+        brand_row.addStretch()
+        side.addLayout(brand_row)
+        side.addSpacing(25)
+        nav_label = QLabel("РАБОЧЕЕ ПРОСТРАНСТВО")
+        nav_label.setObjectName("eyebrow")
+        side.addWidget(nav_label)
+        self.nav_buttons: list[QPushButton] = []
+        nav_items = [("⌂", "Обзор"), ("↥", "Резервирование"), ("▤", "История"), ("◉", "Серверы"), ("⚙", "Настройки")]
+        for index, (symbol, label) in enumerate(nav_items):
+            button = QPushButton(f"{symbol}    {label}")
+            button.setObjectName("nav")
+            button.setCheckable(True)
+            button.setChecked(index == 0)
+            button.clicked.connect(lambda checked=False, i=index: self._navigate(i))
+            side.addWidget(button)
+            self.nav_buttons.append(button)
+        side.addStretch()
+        footer = QLabel(f"Версия {APP_VERSION}\nPostgreSQL · ibcmd")
+        footer.setObjectName("muted")
+        side.addWidget(footer)
+        shell.addWidget(sidebar)
 
-        db_card = self._card("01  Подключение к PostgreSQL")
-        grid = QGridLayout(db_card)
-        grid.setContentsMargins(20, 18, 20, 20)
-        grid.setHorizontalSpacing(14)
+        content = QWidget()
+        content_layout = QVBoxLayout(content)
+        content_layout.setContentsMargins(30, 25, 30, 24)
+        content_layout.setSpacing(18)
+        self.pages = QStackedWidget()
+        content_layout.addWidget(self.pages)
+        shell.addWidget(content, 1)
+
+        self.pages.addWidget(self._build_overview_page())
+        self.pages.addWidget(self._build_backup_page())
+        self.pages.addWidget(self._build_history_page())
+        self.pages.addWidget(self._build_servers_page())
+        self.pages.addWidget(self._build_settings_page())
+        self.setStyleSheet(DARK_QSS)
+
+    def _page(self, eyebrow: str, title: str, subtitle: str = "") -> tuple[QWidget, QVBoxLayout]:
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(16)
+        top = QVBoxLayout()
+        top.setSpacing(5)
+        label = QLabel(eyebrow.upper())
+        label.setObjectName("eyebrow")
+        heading = QLabel(title)
+        heading.setObjectName("pageTitle")
+        top.addWidget(label)
+        top.addWidget(heading)
+        if subtitle:
+            sub = QLabel(subtitle)
+            sub.setObjectName("muted")
+            top.addWidget(sub)
+        layout.addLayout(top)
+        return page, layout
+
+    @staticmethod
+    def _card(title: str | None = None) -> tuple[QFrame, QVBoxLayout]:
+        frame = QFrame()
+        frame.setObjectName("card")
+        layout = QVBoxLayout(frame)
+        layout.setContentsMargins(20, 18, 20, 20)
+        layout.setSpacing(13)
+        if title:
+            label = QLabel(title)
+            label.setObjectName("cardTitle")
+            layout.addWidget(label)
+        return frame, layout
+
+    @staticmethod
+    def _field(label: str, widget: QWidget) -> QWidget:
+        wrapper = QWidget()
+        layout = QVBoxLayout(wrapper)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(6)
+        caption = QLabel(label)
+        caption.setObjectName("muted")
+        layout.addWidget(caption)
+        layout.addWidget(widget)
+        return wrapper
+
+    def _build_overview_page(self) -> QWidget:
+        page, layout = self._page("Рабочее пространство", "Добро пожаловать", "Состояние резервного копирования информационных баз 1С.")
+        metrics = QGridLayout()
+        metrics.setSpacing(12)
+        self.metric_last = self._metric("Последняя копия", "Пока нет данных")
+        self.metric_count = self._metric("В истории", "0 операций")
+        self.metric_tool = self._metric("Утилита 1С", "Проверка…")
+        metrics.addWidget(self.metric_last, 0, 0)
+        metrics.addWidget(self.metric_count, 0, 1)
+        metrics.addWidget(self.metric_tool, 0, 2)
+        layout.addLayout(metrics)
+        card, body = self._card("Быстрый запуск")
+        body.addWidget(QLabel("Создайте резервную копию выбранной информационной базы."))
+        self.overview_status = QLabel("Готово к работе")
+        self.overview_status.setObjectName("muted")
+        body.addWidget(self.overview_status)
+        actions = QHBoxLayout()
+        go = QPushButton("Перейти к резервированию  →")
+        go.setObjectName("primary")
+        go.clicked.connect(lambda: self._navigate(1))
+        actions.addWidget(go)
+        actions.addStretch()
+        body.addLayout(actions)
+        layout.addWidget(card)
+        layout.addStretch()
+        return page
+
+    def _metric(self, caption: str, value: str) -> QFrame:
+        frame = QFrame()
+        frame.setObjectName("metric")
+        layout = QVBoxLayout(frame)
+        layout.setContentsMargins(16, 15, 16, 16)
+        layout.setSpacing(8)
+        value_label = QLabel(value)
+        value_label.setObjectName("metricValue")
+        caption_label = QLabel(caption)
+        caption_label.setObjectName("metricCaption")
+        layout.addWidget(value_label)
+        layout.addWidget(caption_label)
+        frame.value_label = value_label
+        return frame
+
+    def _build_backup_page(self) -> QWidget:
+        page, layout = self._page("Резервные копии", "Резервирование", "Подключитесь к PostgreSQL и сохраните базу 1С в формате .dt.")
+        db_card, db_layout = self._card("Подключение к PostgreSQL")
+        grid = QGridLayout()
+        grid.setHorizontalSpacing(12)
         grid.setVerticalSpacing(10)
-        for column in range(4):
-            grid.setColumnStretch(column, 1)
-        grid.addWidget(self._section_heading("01  Подключение к PostgreSQL"), 0, 0, 1, 4)
         self.server = QComboBox()
         self.server.setEditable(True)
-        self.server.addItems(self.servers)
-        add = QPushButton("+")
-        remove = QPushButton("−")
-        add.setFixedWidth(42)
-        remove.setFixedWidth(42)
-        add.clicked.connect(self.add_server)
-        remove.clicked.connect(self.remove_server)
-        grid.addWidget(self._label("Сервер"), 1, 0)
-        grid.addWidget(self._label("Порт"), 1, 1)
-        grid.addWidget(self._label("Пользователь БД"), 1, 2)
-        grid.addWidget(self._label("Пароль БД"), 1, 3)
-        server_row = QHBoxLayout()
-        server_row.addWidget(self.server, 1)
-        server_row.addWidget(add)
-        server_row.addWidget(remove)
-        grid.addLayout(server_row, 2, 0)
         self.port = QLineEdit("5432")
         self.db_user = QLineEdit()
         self.db_password = QLineEdit()
         self.db_password.setEchoMode(QLineEdit.EchoMode.Password)
-        grid.addWidget(self.port, 2, 1)
-        grid.addWidget(self.db_user, 2, 2)
-        grid.addWidget(self.db_password, 2, 3)
-        grid.addWidget(self._label("База данных"), 3, 0)
-        self.database = QComboBox()
-        self.database.setEditable(False)
-        self.database.setPlaceholderText("Сначала нажмите «Найти базы»")
-        self.database.currentTextChanged.connect(self.update_preview)
-        grid.addWidget(self.database, 4, 0, 1, 3)
-        self.load_button = QPushButton("↻  Найти базы")
+        grid.addWidget(self._field("Сервер или IP-адрес", self.server), 0, 0, 1, 2)
+        grid.addWidget(self._field("Порт", self.port), 0, 2)
+        grid.addWidget(self._field("Пользователь БД", self.db_user), 1, 0)
+        grid.addWidget(self._field("Пароль БД", self.db_password), 1, 1)
+        self.load_button = QPushButton("Найти базы данных")
         self.load_button.clicked.connect(self.load_databases)
-        grid.addWidget(self.load_button, 4, 3)
-        outer.addWidget(db_card)
+        grid.addWidget(self.load_button, 1, 2, alignment=Qt.AlignmentFlag.AlignBottom)
+        db_layout.addLayout(grid)
+        db_row = QHBoxLayout()
+        self.database = QComboBox()
+        self.database.setPlaceholderText("Сначала найдите базы данных")
+        self.database.currentTextChanged.connect(self.update_preview)
+        db_row.addWidget(self._field("Информационная база", self.database), 1)
+        db_layout.addLayout(db_row)
+        layout.addWidget(db_card)
 
-        onec_card = self._card("02  Учётные данные 1С")
-        form = QFormLayout(onec_card)
-        form.setContentsMargins(20, 18, 20, 20)
-        form.setHorizontalSpacing(18)
-        form.setVerticalSpacing(10)
-        form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
-        form.addRow(self._section_heading("02  Учётные данные 1С"))
+        credentials, credentials_layout = self._card("Учётная запись 1С")
+        form = QGridLayout()
+        form.setHorizontalSpacing(12)
         self.onec_user = QLineEdit()
         self.onec_password = QLineEdit()
         self.onec_password.setEchoMode(QLineEdit.EchoMode.Password)
-        form.addRow("Пользователь 1С", self.onec_user)
-        form.addRow("Пароль 1С", self.onec_password)
+        form.addWidget(self._field("Пользователь 1С", self.onec_user), 0, 0)
+        form.addWidget(self._field("Пароль 1С", self.onec_password), 0, 1)
         self.show_passwords = QCheckBox("Показать пароли")
         self.show_passwords.toggled.connect(self.toggle_passwords)
-        form.addRow("", self.show_passwords)
-        outer.addWidget(onec_card)
+        form.addWidget(self.show_passwords, 1, 0, 1, 2)
+        credentials_layout.addLayout(form)
+        layout.addWidget(credentials)
 
-        backup_card = self._card("03  Резервная копия")
-        backup_layout = QVBoxLayout(backup_card)
-        backup_layout.setContentsMargins(20, 16, 20, 18)
-        backup_layout.setSpacing(8)
-        backup_layout.addWidget(self._section_heading("03  Резервная копия"))
-        backup_layout.addWidget(self._label("Папка для сохранения"))
+        output, output_layout = self._card("Место сохранения")
         path_row = QHBoxLayout()
         self.backup_dir = QLineEdit()
-        self.backup_dir.setPlaceholderText("Выберите каталог для файлов .dt")
+        self.backup_dir.setPlaceholderText("Выберите папку для файлов .dt")
         browse = QPushButton("Обзор…")
         browse.clicked.connect(self.choose_directory)
         path_row.addWidget(self.backup_dir, 1)
         path_row.addWidget(browse)
-        backup_layout.addLayout(path_row)
+        output_layout.addLayout(path_row)
         self.preview = QLabel("Имя файла будет сформировано автоматически")
         self.preview.setObjectName("muted")
         self.preview.setWordWrap(True)
-        self.preview.setMinimumHeight(30)
-        self.preview.setMaximumHeight(38)
-        self.preview.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
-        backup_layout.addWidget(self.preview)
-        self.status = QLabel("●  Готово к работе")
-        self.status.setObjectName("status")
-        self.status.setFixedHeight(24)
-        self.status.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-        backup_layout.addWidget(self.status)
+        output_layout.addWidget(self.preview)
+        layout.addWidget(output)
 
+        self.status = QLabel("●  Готово к работе")
+        self.status.setObjectName("muted")
+        layout.addWidget(self.status)
         self.progress = QProgressBar()
         self.progress.setRange(0, 0)
-        self.progress.setFixedHeight(6)
         self.progress.setVisible(False)
-        backup_layout.addWidget(self.progress)
-
+        layout.addWidget(self.progress)
         buttons = QHBoxLayout()
-        buttons.setSpacing(10)
-        buttons.setContentsMargins(0, 0, 0, 0)
-        self.start_button = QPushButton("▶  СОЗДАТЬ РЕЗЕРВНУЮ КОПИЮ")
-        self.start_button.setObjectName("primary")
-        self.start_button.setMinimumWidth(0)
-        self.start_button.setFixedHeight(44)
-        self.start_button.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-        self.start_button.clicked.connect(self.start_backup)
-        self.cancel_button = QPushButton("ОТМЕНИТЬ")
-        self.cancel_button.setObjectName("danger")
-        self.cancel_button.setFixedWidth(132)
-        self.cancel_button.setFixedHeight(44)
-        self.cancel_button.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+        buttons.addStretch()
+        self.cancel_button = QPushButton("Отменить")
+        self.cancel_button.setObjectName("destructive")
         self.cancel_button.setEnabled(False)
         self.cancel_button.clicked.connect(self.cancel_backup)
-        buttons.addWidget(self.start_button, 1)
+        self.start_button = QPushButton("Создать резервную копию")
+        self.start_button.setObjectName("primary")
+        self.start_button.clicked.connect(self.start_backup)
         buttons.addWidget(self.cancel_button)
-        backup_layout.addLayout(buttons)
-        outer.addWidget(backup_card)
+        buttons.addWidget(self.start_button)
+        layout.addLayout(buttons)
+        layout.addStretch()
+        return page
 
-        footer = QHBoxLayout()
-        journal = QPushButton("Открыть журнал событий")
-        journal.clicked.connect(self.open_log)
-        footer.addWidget(journal)
-        footer.addStretch()
-        note = QLabel("Пароли не сохраняются в config.json и не записываются в журнал")
-        note.setObjectName("muted")
-        footer.addWidget(note)
-        outer.addLayout(footer)
+    def _build_history_page(self) -> QWidget:
+        page, layout = self._page("Операции", "История резервирования", "Недавние резервные копии, созданные на этом компьютере.")
+        card, body = self._card("Последние операции")
+        self.history_view = QPlainTextEdit()
+        self.history_view.setReadOnly(True)
+        self.history_view.setMinimumHeight(300)
+        body.addWidget(self.history_view)
+        refresh = QPushButton("Обновить")
+        refresh.clicked.connect(self._refresh_history)
+        body.addWidget(refresh, alignment=Qt.AlignmentFlag.AlignRight)
+        layout.addWidget(card)
+        layout.addStretch()
+        return page
 
-        self.setStyleSheet("""
-            QWidget { background: #f5f7fb; color: #263449; font-family: "Segoe UI"; font-size: 10pt; }
-            QLabel { background: transparent; }
-            QMainWindow { background: #f5f7fb; }
-            QFrame#card { background: #fff; border: 1px solid #e2e8f0; border-radius: 12px; }
-            QLabel#appTitle { font-size: 23pt; font-weight: 700; color: #17263d; }
-            QLabel#muted { color: #718096; }
-            QLabel#section { color: #203653; font-size: 12pt; font-weight: 650; padding-bottom: 5px; }
-            QLabel#status { background: transparent; border: none; padding: 5px 2px; color: #28538b; font-weight: 600; }
-            QLineEdit, QComboBox, QPlainTextEdit { background: #fff; color: #263449; border: 1px solid #cbd5e1; border-radius: 7px; padding: 8px 10px; min-height: 21px; selection-background-color: #c9ddff; }
-            QLineEdit:hover, QComboBox:hover { border-color: #aabbd0; }
-            QLineEdit:focus, QComboBox:focus { border: 1px solid #3978d6; }
-            QComboBox::drop-down { border: 0; width: 28px; }
-            QComboBox QAbstractItemView { background: #fff; color: #263449; border: 1px solid #d9e2ee; selection-background-color: #e8f1ff; selection-color: #1d4e89; padding: 5px; }
-            QPushButton { background: #edf1f6; color: #30445f; border: 1px solid #dbe3ed; border-radius: 7px; padding: 9px 15px; min-height: 20px; font-weight: 600; }
-            QPushButton:hover { background: #e3ebf5; border-color: #cbd8e8; }
-            QPushButton:pressed { background: #d7e2f0; }
-            QPushButton:disabled { color: #a0acba; background: #f0f3f7; border-color: #e6ebf1; }
-            QPushButton#primary { background: #2867d8; color: #fff; border: 1px solid #2867d8; font-weight: 700; padding: 11px 18px; }
-            QPushButton#primary:hover { background: #1f58bf; border-color: #1f58bf; }
-            QPushButton#primary:pressed { background: #19499f; }
-            QPushButton#danger { background: #fff5f4; color: #b42318; border: 1px solid #f1d0cc; }
-            QPushButton#danger:hover { background: #ffebe9; border-color: #e9b8b2; }
-            QProgressBar { background: #e8edf4; border: 0; border-radius: 3px; height: 6px; text-align: center; }
-            QProgressBar::chunk { background: #3978d6; border-radius: 3px; }
-            QCheckBox { background: transparent; color: #53657b; spacing: 8px; }
-            /* Keep the native Fusion indicator so its check mark remains visible. */
-        """)
-    def _card(self, heading: str) -> QFrame:
-        frame = QFrame()
-        frame.setObjectName("card")
-        return frame
+    def _build_servers_page(self) -> QWidget:
+        page, layout = self._page("Подключения", "Сохранённые серверы", "Управляйте списком серверов PostgreSQL для быстрого доступа.")
+        card, body = self._card("Список серверов")
+        self.server_list = QComboBox()
+        self.server_list.setEditable(True)
+        body.addWidget(self.server_list)
+        actions = QHBoxLayout()
+        add = QPushButton("Добавить текущий сервер")
+        add.clicked.connect(self.add_server)
+        remove = QPushButton("Удалить выбранный")
+        remove.setObjectName("destructive")
+        remove.clicked.connect(self.remove_server)
+        actions.addWidget(add)
+        actions.addWidget(remove)
+        actions.addStretch()
+        body.addLayout(actions)
+        layout.addWidget(card)
+        layout.addStretch()
+        return page
 
-    @staticmethod
-    def _section_heading(text: str) -> QLabel:
-        label = QLabel(text)
-        label.setObjectName("section")
-        return label
+    def _build_settings_page(self) -> QWidget:
+        page, layout = self._page("Приложение", "Настройки", "Расположение локальных данных и диагностическая информация.")
+        card, body = self._card("Локальные данные")
+        body.addWidget(QLabel(f"Настройки: {CONFIG_FILE}"))
+        body.addWidget(QLabel(f"Журнал: {LOG_FILE}"))
+        body.addWidget(QLabel("Пароли не сохраняются в файле настроек."))
+        open_log = QPushButton("Открыть журнал событий")
+        open_log.clicked.connect(self.open_log)
+        body.addWidget(open_log, alignment=Qt.AlignmentFlag.AlignLeft)
+        layout.addWidget(card)
 
-    @staticmethod
-    def _label(text: str) -> QLabel:
-        label = QLabel(text)
-        label.setObjectName("muted")
-        return label
+        updates, updates_layout = self._card("Обновления приложения")
+        self.update_version_label = QLabel(f"Установлена версия {APP_VERSION}")
+        self.update_version_label.setObjectName("muted")
+        self.update_status_label = QLabel("Проверяйте наличие новых стабильных выпусков на GitHub.")
+        self.update_status_label.setWordWrap(True)
+        self.update_status_label.setObjectName("muted")
+        updates_layout.addWidget(self.update_version_label)
+        updates_layout.addWidget(self.update_status_label)
+        update_actions = QHBoxLayout()
+        self.check_updates_button = QPushButton("Проверить обновления")
+        self.check_updates_button.setObjectName("primary")
+        self.check_updates_button.clicked.connect(self.check_for_updates)
+        update_actions.addWidget(self.check_updates_button)
+        update_actions.addStretch()
+        updates_layout.addLayout(update_actions)
+        layout.addWidget(updates)
+        layout.addStretch()
+        return page
+
+    def check_for_updates(self):
+        if self.update_worker and self.update_worker.isRunning():
+            return
+        self.check_updates_button.setEnabled(False)
+        self.update_status_label.setText("Подключение к GitHub…")
+        self.update_worker = UpdateCheckWorker(APP_VERSION)
+        self.update_worker.update_available.connect(self._show_update_available)
+        self.update_worker.up_to_date.connect(self._show_up_to_date)
+        self.update_worker.failed.connect(self._show_update_error)
+        self.update_worker.finished.connect(self._update_check_finished)
+        self.update_worker.start()
+
+    def _show_update_available(self, version: str, release_url: str, notes: str):
+        self.update_status_label.setText(f"Доступна новая версия {version}.")
+        details = notes[:3500] if notes else "Описание изменений для этого выпуска не опубликовано."
+        message = QMessageBox(self)
+        message.setIcon(QMessageBox.Icon.Information)
+        message.setWindowTitle("Доступно обновление")
+        message.setText(f"Найдена новая версия 1C Backup Studio: {version}")
+        message.setInformativeText("Текущая версия: " + APP_VERSION + "\n\n" + details)
+        open_button = message.addButton("Открыть страницу загрузки", QMessageBox.ButtonRole.AcceptRole)
+        message.addButton("Позже", QMessageBox.ButtonRole.RejectRole)
+        message.exec()
+        if message.clickedButton() is open_button:
+            QDesktopServices.openUrl(QUrl(release_url))
+
+    def _show_up_to_date(self, version: str):
+        if UpdateCheckWorker._version_tuple(APP_VERSION) == UpdateCheckWorker._version_tuple(version):
+            self.update_status_label.setText(f"Установлена последняя версия ({APP_VERSION}).")
+            message = f"Установлена последняя версия 1C Backup Studio — {APP_VERSION}."
+        else:
+            self.update_status_label.setText(f"Установленная версия {APP_VERSION} новее последнего стабильного выпуска ({version}).")
+            message = (f"Установленная версия ({APP_VERSION}) новее последнего опубликованного "
+                       f"стабильного выпуска ({version}). Обновление не требуется.")
+        QMessageBox.information(self, "Обновления", message)
+
+    def _show_update_error(self, details: str):
+        self.update_status_label.setText("Не удалось проверить обновления. Попробуйте позже.")
+        QMessageBox.warning(self, "Проверка обновлений", details)
+
+    def _update_check_finished(self):
+        self.check_updates_button.setEnabled(True)
+        self.update_worker = None
+
+    def _navigate(self, index: int):
+        self.pages.setCurrentIndex(index)
+        for i, button in enumerate(self.nav_buttons):
+            button.setChecked(i == index)
+        if index == 2:
+            self._refresh_history()
+        elif index == 3:
+            self._refresh_servers()
+        elif index == 0:
+            self._refresh_dashboard()
 
     def _load_settings(self):
-        self.server.setCurrentText(config.get("last_server", ""))
-        self.port.setText(config.get("last_port", "5432"))
-        self.db_user.setText(config.get("last_db_user", ""))
-        self.onec_user.setText(config.get("last_1c_user", ""))
-        self.backup_dir.setText(config.get("last_backup_dir", ""))
+        self.server.addItems(self.servers)
+        self.server.setCurrentText(self.config.get("last_server", ""))
+        self.port.setText(str(self.config.get("last_port", "5432")))
+        self.db_user.setText(self.config.get("last_db_user", ""))
+        self.onec_user.setText(self.config.get("last_1c_user", ""))
+        self.backup_dir.setText(self.config.get("last_backup_dir", ""))
+        self._refresh_servers()
         self.update_preview()
 
     def connection_params(self) -> dict:
@@ -399,25 +464,37 @@ class BackupStudio(QMainWindow):
                 "dbname": "postgres", "connect_timeout": 7}
 
     def add_server(self):
-        host = self.server.currentText().strip()
+        host = self.server.currentText().strip() or self.server_list.currentText().strip()
         if not host:
             QMessageBox.warning(self, "Сервер", "Введите имя или IP-адрес сервера.")
             return
-        if host not in self.servers:
+        if host.casefold() not in {x.casefold() for x in self.servers}:
             self.servers.append(host)
-            self.server.addItem(host)
-            config["servers"] = self.servers
-            save_config()
+            self.config["servers"] = self.servers
+            self._persist_config()
+        self._refresh_servers()
 
     def remove_server(self):
-        host = self.server.currentText().strip()
+        host = self.server_list.currentText().strip()
         if host in self.servers:
             self.servers.remove(host)
-            self.server.removeItem(self.server.findText(host))
-            config["servers"] = self.servers
-            save_config()
+            self.config["servers"] = self.servers
+            self._persist_config()
+            self._refresh_servers()
+
+    def _refresh_servers(self):
+        if not hasattr(self, "server_list"):
+            return
+        current = self.server_list.currentText()
+        self.server_list.blockSignals(True)
+        self.server_list.clear()
+        self.server_list.addItems(self.servers)
+        self.server_list.setCurrentText(current if current in self.servers else "")
+        self.server_list.blockSignals(False)
 
     def load_databases(self):
+        if self.db_worker and self.db_worker.isRunning():
+            return
         try:
             params = self.connection_params()
         except ValueError as exc:
@@ -435,7 +512,7 @@ class BackupStudio(QMainWindow):
         current = self.database.currentText()
         self.database.clear()
         self.database.addItems(names)
-        if current and current in names:
+        if current in names:
             self.database.setCurrentText(current)
         self.set_status(f"Подключение успешно · найдено баз: {len(names)}", "success")
         self.update_preview()
@@ -459,30 +536,41 @@ class BackupStudio(QMainWindow):
             self.update_preview()
 
     def update_preview(self):
-        name = self.database.currentText().strip() or "database"
-        self.preview.setText(f"Будет создан файл: {name}_{datetime.now():%Y%m%d_%H%M}.dt")
+        if not hasattr(self, "preview"):
+            return
+        database = self.database.currentText().strip() or "database"
+        self.preview.setText(f"Будет создан файл: {safe_backup_name(database)}")
+
+    def _persist_config(self):
+        try:
+            save_config(self.config)
+        except OSError as exc:
+            QMessageBox.warning(self, "Настройки", f"Не удалось сохранить настройки:\n{exc}")
 
     def save_non_secret_settings(self):
-        config.update({
-            "servers": self.servers, "last_server": self.server.currentText().strip(),
-            "last_port": self.port.text().strip(), "last_db_user": self.db_user.text().strip(),
-            "last_1c_user": self.onec_user.text().strip(), "last_backup_dir": self.backup_dir.text().strip()
+        self.config.update({
+            "servers": self.servers,
+            "last_server": self.server.currentText().strip(),
+            "last_port": self.port.text().strip(),
+            "last_db_user": self.db_user.text().strip(),
+            "last_1c_user": self.onec_user.text().strip(),
+            "last_backup_dir": self.backup_dir.text().strip(),
         })
-        save_config()
+        self._persist_config()
 
     def start_backup(self):
         if self.backup_worker and self.backup_worker.isRunning():
             return
         ibcmd = find_ibcmd()
         database = self.database.currentText().strip()
-        folder = self.backup_dir.text().strip()
+        folder = Path(self.backup_dir.text().strip()) if self.backup_dir.text().strip() else None
         if not ibcmd:
             QMessageBox.warning(self, "Невозможно начать", "Не найден ibcmd.exe. Проверьте установку платформы 1С.")
             return
         if not database:
-            QMessageBox.warning(self, "Невозможно начать", "Выберите базу данных.")
+            QMessageBox.warning(self, "Невозможно начать", "Выберите информационную базу.")
             return
-        if not folder or not Path(folder).is_dir():
+        if folder is None or not folder.is_dir():
             QMessageBox.warning(self, "Невозможно начать", "Выберите существующий каталог для резервной копии.")
             return
         if not self.onec_user.text().strip():
@@ -493,17 +581,18 @@ class BackupStudio(QMainWindow):
         except ValueError as exc:
             QMessageBox.warning(self, "Проверьте подключение", str(exc))
             return
-
         self.save_non_secret_settings()
-        output = str(Path(folder) / f"{database}_{datetime.now():%Y%m%d_%H%M%S}.dt")
-        args = [ibcmd, "infobase", "dump", f'--db-server={params["host"]}', "--dbms=PostgreSQL",
-                f"--db-name={database}", f'--db-user={params["user"]}', f'--db-pwd={params["password"]}',
-                f"--user={self.onec_user.text().strip()}", f"--password={self.onec_password.text()}", output]
+        output = str(folder / safe_backup_name(database))
+        args = [ibcmd, "infobase", "dump", f'--db-server={params["host"]} port={params["port"]}',
+                "--dbms=PostgreSQL", f"--db-name={database}", f'--db-user={params["user"]}',
+                f'--db-pwd={params["password"]}', f"--user={self.onec_user.text().strip()}",
+                f"--password={self.onec_password.text()}", output]
         self.start_button.setEnabled(False)
         self.cancel_button.setEnabled(True)
         self.progress.setVisible(True)
         self.set_status("Создаётся резервная копия…", "busy")
-        self.backup_worker = BackupWorker(args, output)
+        self.overview_status.setText(f"Выполняется резервное копирование базы {database}")
+        self.backup_worker = BackupWorker(args, output, [params["password"], self.onec_password.text()])
         self.backup_worker.succeeded.connect(self.backup_succeeded)
         self.backup_worker.failed.connect(self.backup_failed)
         self.backup_worker.cancelled.connect(self.backup_cancelled)
@@ -517,20 +606,18 @@ class BackupStudio(QMainWindow):
             self.set_status("Запрошена отмена резервного копирования…", "warning")
 
     def set_status(self, message: str, kind: str = "info"):
-        colors = {
-            "info": "#52657d", "busy": "#28538b", "success": "#216e42",
-            "warning": "#8a5a12", "error": "#a52b23",
-        }
-        foreground = colors.get(kind, colors["info"])
+        colors = {"info": "#777780", "busy": "#0a84ff", "success": "#248a3d", "warning": "#b36b00", "error": "#d12f2f"}
         self.status.setText(f"●  {message}")
-        self.status.setStyleSheet(
-            f"background: transparent; border: none; padding: 5px 2px; "
-            f"color: {foreground}; font-weight: 600;"
-        )
+        self.status.setStyleSheet(f"color: {colors.get(kind, colors['info'])}; font-weight: 600;")
+        self.overview_status.setText(message)
 
-    def backup_succeeded(self, path: str):
-        self.set_status(f"Резервная копия создана: {path}", "success")
-        QMessageBox.information(self, "Готово", f"Резервная копия создана:\n{path}")
+    def backup_succeeded(self, path: str, size: int):
+        self.config.setdefault("recent_backups", []).insert(0, {"path": path, "size": size, "created": datetime.now().isoformat(timespec="seconds")})
+        self.config["recent_backups"] = self.config["recent_backups"][:100]
+        self._persist_config()
+        self.set_status(f"Резервная копия создана · {size / (1024 * 1024):.1f} МБ", "success")
+        self._refresh_dashboard()
+        QMessageBox.information(self, "Готово", f"Резервная копия создана:\n{path}\n\nРазмер: {size / (1024 * 1024):.1f} МБ")
 
     def backup_failed(self, details: str):
         self.set_status("Ошибка резервного копирования · подробности в журнале", "error")
@@ -543,6 +630,22 @@ class BackupStudio(QMainWindow):
         self.start_button.setEnabled(True)
         self.cancel_button.setEnabled(False)
         self.progress.setVisible(False)
+        self._refresh_dashboard()
+
+    def _refresh_dashboard(self):
+        if not hasattr(self, "metric_last"):
+            return
+        recent = self.config.get("recent_backups", [])
+        self.metric_count.value_label.setText(f"{len(recent)} операций")
+        self.metric_last.value_label.setText(recent[0].get("created", "—").replace("T", " ") if recent else "Пока нет данных")
+        self.metric_tool.value_label.setText("Найдена" if find_ibcmd() else "Не найдена")
+
+    def _refresh_history(self):
+        records = self.config.get("recent_backups", [])
+        lines = []
+        for item in records:
+            lines.append(f"{item.get('created', 'Дата неизвестна')}  ·  {item.get('size', 0) / (1024 * 1024):.1f} МБ\n{item.get('path', '')}")
+        self.history_view.setPlainText("\n\n".join(lines) if lines else "История пока пуста.")
 
     def open_log(self):
         if not LOG_FILE.exists():
@@ -551,27 +654,40 @@ class BackupStudio(QMainWindow):
         DetailsDialog("Журнал событий", LOG_FILE.read_text(encoding="utf-8", errors="replace"), self).exec()
 
     def closeEvent(self, event):
-        worker = self.backup_worker
-        if worker and worker.isRunning():
-            answer = QMessageBox.question(
-                self, "Выполняется резервное копирование",
-                "Остановить процесс резервного копирования и закрыть приложение?"
-            )
-            if answer != QMessageBox.StandardButton.Yes:
+        if self.update_worker and self.update_worker.isRunning():
+            self.update_worker.wait(7500)
+            if self.update_worker.isRunning():
                 event.ignore()
+                QMessageBox.warning(self, "Проверка обновлений", "Дождитесь завершения проверки обновлений перед закрытием приложения.")
                 return
-            worker.cancel()
-            worker.wait(5000)
+        workers = [worker for worker in (self.db_worker, self.backup_worker) if worker and worker.isRunning()]
+        if not workers:
+            event.accept()
+            return
+        answer = QMessageBox.question(self, "Выполняется операция", "Остановить активные операции и закрыть приложение?")
+        if answer != QMessageBox.StandardButton.Yes:
+            event.ignore()
+            return
+        if self.backup_worker and self.backup_worker.isRunning():
+            self.backup_worker.cancel()
+        for worker in workers:
+            worker.wait(6000)
+            if worker.isRunning():
+                event.ignore()
+                QMessageBox.warning(self, "Операция ещё выполняется", "Дождитесь завершения операции перед закрытием приложения.")
+                return
         event.accept()
 
 
 if __name__ == "__main__":
     app = QApplication(sys.argv)
+    app.setApplicationName(APP_NAME)
+    app.setOrganizationName("1C Backup Studio")
     app.setStyle("Fusion")
     app.setFont(QFont("Segoe UI", 10))
-    icon_path = BASE_DIR / "1c.svg"
-    if icon_path.is_file():
-        app.setWindowIcon(QIcon(str(icon_path)))
+    icon = RESOURCE_DIR / "1c.svg"
+    if icon.is_file():
+        app.setWindowIcon(QIcon(str(icon)))
     window = BackupStudio()
     window.show()
     sys.exit(app.exec())
