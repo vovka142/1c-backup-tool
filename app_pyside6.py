@@ -245,9 +245,15 @@ class BackupStudio(QMainWindow):
     def _build_backup_page(self) -> QWidget:
         page, layout = self._page("Резервные копии", "Резервирование", "Подключитесь к PostgreSQL и сохраните базу 1С в формате .dt.")
         db_card, db_layout = self._card("Подключение к PostgreSQL")
+        # Keep the connection fields at their natural height. Without explicit
+        # row minima Qt may compress the grid when the window is short or DPI-scaled.
+        db_card.setMinimumHeight(238)
         grid = QGridLayout()
+        grid.setContentsMargins(0, 0, 0, 0)
         grid.setHorizontalSpacing(12)
-        grid.setVerticalSpacing(10)
+        grid.setVerticalSpacing(12)
+        grid.setRowMinimumHeight(0, 66)
+        grid.setRowMinimumHeight(1, 66)
         self.server = QComboBox()
         self.server.setEditable(True)
         self.port = QLineEdit("5432")
@@ -259,6 +265,8 @@ class BackupStudio(QMainWindow):
         grid.addWidget(self._field("Пользователь БД", self.db_user), 1, 0)
         grid.addWidget(self._field("Пароль БД", self.db_password), 1, 1)
         self.load_button = QPushButton("Найти базы данных")
+        self.load_button.setMinimumHeight(42)
+        self.load_button.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self.load_button.clicked.connect(self.load_databases)
         grid.addWidget(self.load_button, 1, 2, alignment=Qt.AlignmentFlag.AlignBottom)
         db_layout.addLayout(grid)
@@ -319,7 +327,16 @@ class BackupStudio(QMainWindow):
         buttons.addWidget(self.start_button)
         layout.addLayout(buttons)
         layout.addStretch()
-        return page
+
+        # A scroll container prevents cards and form rows from being clipped on
+        # compact displays, high-DPI screens, and non-maximized windows.
+        page.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Minimum)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        scroll.setWidget(page)
+        return scroll
 
     def _build_history_page(self) -> QWidget:
         page, layout = self._page("Операции", "История резервирования", "Недавние резервные копии, созданные на этом компьютере.")

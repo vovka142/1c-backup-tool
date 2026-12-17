@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any
 
 APP_NAME = "1C Backup Studio"
-APP_VERSION = "2.1.0"
+APP_VERSION = "2.1.1"
 
 
 def data_directory() -> Path:
